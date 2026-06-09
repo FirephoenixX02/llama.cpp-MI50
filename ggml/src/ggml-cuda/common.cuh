@@ -627,13 +627,81 @@ static __device__ __forceinline__ int warp_reduce_any(int x) {
     }
 }
 
+#if defined(GGML_USE_HIP) && defined(GCN)
+// DPP-based warp max on GCN: __shfl_xor lowers to ds_bpermute_b32 (LDS
+// roundtrip + s_waitcnt per step), while DPP exchanges lanes in VALU with
+// v_max_f32 fused into the op. s_nop prefixes are the VALU->DPP hazard waits.
+
+#define GGML_GCN_DPP_F32(name, barrier, dpp_ctrl, vop_instr)                \
+    static __device__ __forceinline__ float name(const float x) {           \
+        float r;                                                            \
+        asm volatile(                                                       \
+            barrier                                                         \
+            vop_instr " %0, %1, %1 " dpp_ctrl " row_mask:0xf bank_mask:0xf" \
+            : "=v"(r) : "v"(x) : "memory");                                 \
+        return r;                                                           \
+    }
+
+GGML_GCN_DPP_F32(ggml_gcn_max_xor1_f32, "s_nop 4\n", "quad_perm:[1,0,3,2]", "v_max_f32_dpp")
+GGML_GCN_DPP_F32(ggml_gcn_max_xor2_f32, "s_nop 1\n", "quad_perm:[2,3,0,1]", "v_max_f32_dpp")
+GGML_GCN_DPP_F32(ggml_gcn_max_xor8_f32, "s_nop 1\n", "row_ror:8",           "v_max_f32_dpp")
+
+#undef GGML_GCN_DPP_F32
+
+// xor-lane transfer of a 32-bit payload, for the max steps without a
+// DPP-fusable VOP2. off in {4, 16}.
+template <int off>
+static __device__ __forceinline__ int ggml_gcn_xfer_xor_i32(const int x) {
+    static_assert(off == 4 || off == 16, "unsupported xor offset");
+    int d;
+    if constexpr (off == 4) {
+        // No single-op swap-of-4 on Vega: two masked row shifts.
+        asm volatile("v_mov_b32 %0, %1\n"
+                     "s_nop 1\n"
+                     "v_mov_b32_dpp %0, %1 row_shl:4 row_mask:0xf bank_mask:0x5\n"
+                     "v_mov_b32_dpp %0, %1 row_shr:4 row_mask:0xf bank_mask:0xa\n"
+                     : "=v"(d) : "v"(x) : "memory");
+    } else {
+        // ds_swizzle is a single in-place permutation (no LDS storage),
+        // cheaper than the bpermute lowering of __shfl_xor.
+        asm volatile("ds_swizzle_b32 %0, %1 offset:swizzle(SWAP,16)\n"
+                     "s_waitcnt lgkmcnt(0)\n"
+                     : "=v"(d) : "v"(x) : "memory");
+    }
+    return d;
+}
+
+static __device__ __forceinline__ float ggml_gcn_xfer_xor4_f32(const float x) {
+    return __int_as_float(ggml_gcn_xfer_xor_i32<4>(__float_as_int(x)));
+}
+static __device__ __forceinline__ float ggml_gcn_xfer_xor16_f32(const float x) {
+    return __int_as_float(ggml_gcn_xfer_xor_i32<16>(__float_as_int(x)));
+}
+
+template <int width>
+static __device__ __forceinline__ float ggml_gcn_warp_reduce_max_f32(float x) {
+    static_assert(width >= 1 && (width & (width - 1)) == 0, "width must be a power of 2");
+    if constexpr (width >=  2) { x = ggml_gcn_max_xor1_f32(x); }
+    if constexpr (width >=  4) { x = ggml_gcn_max_xor2_f32(x); }
+    if constexpr (width >=  8) { x = fmaxf(x, ggml_gcn_xfer_xor4_f32(x)); }
+    if constexpr (width >= 16) { x = ggml_gcn_max_xor8_f32(x); }
+    if constexpr (width >= 32) { x = fmaxf(x, ggml_gcn_xfer_xor16_f32(x)); }
+    if constexpr (width >= 64) { x = fmaxf(x, __shfl_xor_sync(0xffffffff, x, 32, 64)); }
+    return x;
+}
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+
 template<int width = WARP_SIZE>
 static __device__ __forceinline__ float warp_reduce_max(float x) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    return ggml_gcn_warp_reduce_max_f32<width>(x);
+#else
 #pragma unroll
     for (int offset = width/2; offset > 0; offset >>= 1) {
         x = fmaxf(x, ggml_cuda_shfl_xor(x, offset, width));
     }
     return x;
+#endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
 template<typename T, int width = WARP_SIZE>
