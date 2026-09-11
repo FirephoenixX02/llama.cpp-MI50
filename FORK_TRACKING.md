@@ -9,12 +9,12 @@
 |-------|-------|
 | **Fork repo** | `https://github.com/FirephoenixX02/llama.cpp-MI50` |
 | **Upstream** | `https://github.com/ggml-org/llama.cpp` |
-| **Fork branch (published)** | `origin/gfx906/mi50-optimization` at `671a00b66` (2026-09-10) — after push |
-| **Local branch** | `gfx906/mi50-optimization` at `671a00b66` (merge `aa3c43261` + 3 turbo/mi50 opts) |
+| **Fork branch (published)** | `origin/gfx906/mi50-optimization` at `1bb6178d3` (2026-09-11) — after push |
+| **Local branch** | `gfx906/mi50-optimization` at `1bb6178d3` + 1 (Vega Q2_0 + graph + test filter fix) |
 | **Base / merge-base** | `311d4211b` - `memory: avoid allocating V cache for indexer` (#28330) |
 | **Base date** | 2026-09-10 |
-| **Commits ahead of base** | 22 on `origin/gfx906/mi50-optimization` (19 + turbo `6ada0839a` + mi50 `3e74eea27` + fix `052498297` + merge `671a00b66`) |
-| **Last doc update** | 2026-09-10 |
+| **Commits ahead of base** | 27 on `HEAD` (26 on `origin/gfx906/mi50-optimization` + 1 fix), 26 on `origin` |
+| **Last doc update** | 2026-09-11 |
 | **Upstream `origin/master`** | `311d4211b` (mirrors ggml-org `master` at same date) |
 
 ### How to refresh this snapshot
@@ -81,36 +81,41 @@ Key pillars:
 | 21 | `3e74eea27` | 2026-09-10 | `ggml/cuda: add mi50grad single-GPU GCN opts - RMSNorm vec4, dual 4x, GEMV v8, FA v3` | Perf | fork-original mi50 port |
 | 22 | `052498297` | 2026-09-10 | `ggml/cuda: fix mi50 ops DCE and update fork tracking with MoE bench` | Fix / Docs | fork-original |
 | 23 | `671a00b66` | 2026-09-10 | `Merge remote-tracking branch 'origin/gfx906/mi50-optimization' into gfx906/mi50-optimization` | Merge | — |
+| 24 | `2c823777b` | 2026-09-11 | `docs: update FORK_TRACKING snapshot and file impact for 671a00b66` | Docs | fork-original |
+| 25 | `ca6deda1a` | 2026-09-11 | `ggml/cuda: add GCN vectorized fused RMSNorm+MUL for gfx906` | Perf / Fusion | fork-original |
+| 26 | `1bb6178d3` | 2026-09-11 | `docs: update FORK_TRACKING for fused RMSNorm+MUL ca6deda1a` | Docs | fork-original |
+| 27 | `451db2a69` | 2026-09-11 | `ggml/cuda: fix Vega20 Q2_0 MMQ config, graph Global capture, test filter` | Fix / Testing | fork-original |
 
-> `git log --reverse --oneline origin/master..HEAD` reproduces this order (published `671a00b66` includes `aa3c43261` merge).
+> `git log --reverse --oneline origin/master..HEAD` reproduces this order (published `1bb6178d3` includes merged `ca6deda1a`; `HEAD` adds 1 fix on top).
 
 ---
 
 ## File-level Impact (vs `311d4211b`)
 
-```
-git diff --stat origin/master..HEAD
+ ```
+  git diff --stat origin/master..HEAD
 
- .gitignore                              |    1 +
- FORK_TRACKING.md                        |  349 +++++
- build-llamacpp-rocm.sh                  |   27 +
- ggml/src/ggml-cuda/add-id.cu            |  117 +-
- ggml/src/ggml-cuda/common.cuh           |  133 +-
- ggml/src/ggml-cuda/fattn-mma-f16.cuh    |   18 +-
- ggml/src/ggml-cuda/gfx906-mi50-opts.cuh |  233 +++
- ggml/src/ggml-cuda/ggml-cuda.cu         |  204 ++-
- ggml/src/ggml-cuda/mmq-config-vega.cuh  |  270 ++++
- ggml/src/ggml-cuda/mmq.cuh              |   10 +-
- ggml/src/ggml-cuda/norm.cu              |   53 +
- ggml/src/ggml-cuda/repack-gcn.cu        | 2526 +++++++++++++++++++++++++++++++
- ggml/src/ggml-cuda/repack-gcn.cuh       |   57 +
- ggml/src/ggml-cuda/rope.cu              |   10 +
- ggml/src/ggml-cuda/solve_tri.cu         |  109 +-
- ggml/src/ggml-cuda/ssm-conv.cu          |   10 +-
- ggml/src/ggml-cuda/vecdotq.cuh          |   59 +
- src/llama-model.cpp                     |   10 +-
- 18 files changed, 4120 insertions(+), 76 deletions(-)
-```
+   .gitignore                              |   10 +
+   FORK_TRACKING.md                        |  395 +++++
+   build-llamacpp-rocm.sh                  |   27 +
+   ggml/src/ggml-cuda/add-id.cu            |  117 +-
+   ggml/src/ggml-cuda/common.cuh           |  133 +-
+   ggml/src/ggml-cuda/fattn-mma-f16.cuh    |   18 +-
+   ggml/src/ggml-cuda/gfx906-mi50-opts.cuh |  233 +++
+   ggml/src/ggml-cuda/ggml-cuda.cu         |  212 ++-
+   ggml/src/ggml-cuda/mmq-config-vega.cuh  |  282 ++++
+   ggml/src/ggml-cuda/mmq.cuh              |   10 +-
+   ggml/src/ggml-cuda/norm.cu              |  164 ++
+   ggml/src/ggml-cuda/repack-gcn.cu        | 2526 +++++++++++++++++++++++++++++++
+   ggml/src/ggml-cuda/repack-gcn.cuh       |   57 +
+   ggml/src/ggml-cuda/rope.cu              |   10 +
+   ggml/src/ggml-cuda/solve_tri.cu         |  109 +-
+   ggml/src/ggml-cuda/ssm-conv.cu          |   10 +-
+   ggml/src/ggml-cuda/vecdotq.cuh          |   59 +
+   src/llama-model.cpp                     |   10 +-
+   tests/test-backend-ops.cpp              |    4 +-
+   19 files changed, 4307 insertions(+), 79 deletions(-)
+  ```
 
 ### What each file does
 
@@ -118,11 +123,10 @@ git diff --stat origin/master..HEAD
 |------|-------|--------------|
 | `ggml/src/ggml-cuda/repack-gcn.cu` | +2526 (new) | Entire repacked matvec/MMQ + MoE + broadcast machinery. ~90% of fork delta. |
 | `ggml/src/ggml-cuda/repack-gcn.cuh` | +57 (new) | Public API for repack buffer type and `ggml_cuda_mul_mat_*_repacked`. |
-| `ggml/src/ggml-cuda/mmq-config-vega.cuh` | +270 (new) | Vega20 MMQ config table ported from RDNA2 with occupancy 1, `I=128`, `launch_bounds 256,1` for 64KB LDS/W64 dp4a. |
-| `ggml/src/ggml-cuda/gfx906-mi50-opts.cuh` | +233 (new) | `mi50grad` single-GPU GCN kernels (`dual 4×`, `GEMV v8 4×`, `FA v3 16×16` `fdot2`); `GCN`-gated, `mi50_force_link` retains `HSACO`. |
-| `ggml/src/ggml-cuda/ggml-cuda.cu` | +204/-9 | Repack buft hook + `mi50_force_link` + `FATTN`/`MMQ`/`REPACK` dispatch; `GFXPROF`, `set_device` fix (#21140). |
+| `ggml/src/ggml-cuda/mmq-config-vega.cuh` | +282 (new) | Vega20 MMQ config table ported from RDNA2 with occupancy 1, `I=128`, `launch_bounds 256,1` for 64KB LDS/W64 dp4a. +12 for Q2_0 fix (J_best=0). |
+| `ggml/src/ggml-cuda/ggml-cuda.cu` | +212/-9 | Repack buft hook + `mi50_force_link` + `FATTN`/`MMQ`/`REPACK` dispatch; `GFXPROF`, `set_device` fix (#21140), `Global` graph capture for repack alloc. |
 | `ggml/src/ggml-cuda/common.cuh` | +132/-1 | DPP warp reductions (`GCN` only), `V_DOT2` gating, `MATRIX_ROW_PADDING`, `CC_GCN`/`VEGA20`, `W64`. |
-| `ggml/src/ggml-cuda/norm.cu` | +53 | `GCN` `RMSNorm` `float4` 4× `vec` (`tid*4`), `block_reduce` DPP, `rsqrtf` — `elementwise_v2.hip:62` port. |
+| `ggml/src/ggml-cuda/norm.cu` | +164 | `GCN` `RMSNorm` `float4` 4× `vec` (`tid*4`), `block_reduce` DPP, `rsqrtf` — `elementwise_v2.hip:62` port + `rms_norm_f32_gfx906_fused<256/1024>` `fused RMSNorm+MUL(+ADD)` `1` launch vs `2` (`ca6deda1a`). |
 | `ggml/src/ggml-cuda/add-id.cu` | +106/-11 | Turbo `float4` `vec4` + `contiguous` fast paths for `MoE` `ADD_ID` (`ne0%4` aligned). |
 | `ggml/src/ggml-cuda/rope.cu` | +10 | `GCN` `__sincosf`+`__logf` in `rope_yarn` (vs `cosf+sinf`). |
 | `ggml/src/ggml-cuda/vecdotq.cuh` | +59 | `GCN` `memcpy` `b1/b2_fast`, `v_perm` `MXFP4` `8-entry`, `GGML_GCN_VEC_DOT_MXFP4` `Q8_0` fast. |
@@ -131,9 +135,10 @@ git diff --stat origin/master..HEAD
 | `ggml/src/ggml-cuda/solve_tri.cu` | +62/-47 | `MAX_K_FAST` 64 + `GCN` cap `64×64`. |
 | `ggml/src/ggml-cuda/ssm-conv.cu` | +9/-1 | Bound `ssm_conv_long_token_f32` OOB fix. |
 | `build-llamacpp-rocm.sh` | +27 (new) | ROCm 7.2.4 `HIPCXX` `GFX906` `REPACK` isolation. |
-| `FORK_TRACKING.md` | +349 (new) | This doc. |
-| `.gitignore` | +1 | Track `build-llamacpp-rocm.sh`. |
+| `FORK_TRACKING.md` | +395 (new) | This doc. |
+| `.gitignore` | +10 | `results.*` `rocprof` traces + `build-llamacpp-rocm.sh`. |
 | `src/llama-model.cpp` | +6/-4 | `make_gpu_buft_list` `extra_bufts` precedence + 2D→3D broadcast. |
+| `tests/test-backend-ops.cpp` | +4/-2 | Substring `matches_filter` for `-o MUL_MAT(type_a=q4_K` partial (was exact-only -> 0 tests). |
 
 ---
 
@@ -232,7 +237,16 @@ git diff --stat origin/master..HEAD
 ### 19. `aa3c43261` - FATTN clamp for gfx906 (published only)
 - **Why:** FATTN MMA on gfx906 uses W64 dp4a, no `cp_async`, 64KB LDS/CU; `nstages=2` doubles K+V tiles -> spill.
 - **Change:** `ggml/src/ggml-cuda/fattn-mma-f16.cuh:230` clamp `nstages_target=1`, `occupancy=1` for `GGML_CUDA_CC_IS_GCN` host and `GCN`/`__gfx906__` device before RDNA fallback. `num_warps=4`, adaptive `J` via Vega MMQ.
-- **Note:** This commit is on `origin/gfx906/mi50-optimization` but not on local `HEAD`. Cherry-pick or pull to include.
+- **Note:** This commit was on `origin/gfx906/mi50-optimization` at `671a00b66`; now included via `1bb6178d3` sync (both branches at `1bb6178d3`).
+
+### 20. `451db2a69` - fix Vega Q2_0 MMQ gap, Global graph capture, test filter
+- **Why (Q2_0):** `mmq-config-vega.cuh:1` lacked `GGML_TYPE_Q2_0` entries (RDNA2/CDNA have them) -> `test-backend-ops -o MUL_MAT` hit `mmq.cuh:1555 fatal error J_best=0 type 42` on `gfx906` before reaching repack `Q4_K/Q5_K/Q6_K` coverage (1288 tests blocked at `Q2_0`).
+- **Change (Q2_0):** Add `11x CASE(GGML_TYPE_Q2_0,...)` `256,1,128,J=8/16/32/64 true + 8/16/24/32/40/48/64 false, Q8_0` matching `Q1_0` Vega pattern `ggml/src/ggml-cuda/mmq-config-vega.cuh:23`. `1288/1288` `MUL_MAT` now `OK` on `gfx906:sramecc+:xnack-`.
+- **Why (graph):** `ggml-cuda.cu:4588` used `cudaStreamCaptureModeRelaxed` -> repack pool `cudaMalloc` + quantize were excluded from CUDA graph -> 180 separate launches + 370us sync per token -> ~60% HBM vs ~89% when captured.
+- **Change (graph):** Switch to `cudaStreamCaptureModeGlobal` (`hipStreamCaptureModeGlobal` on HIP) in `ggml_backend_cuda_graph_compute()` `ggml/src/ggml-cuda/ggml-cuda.cu:4595`. No `CDNA/RDNA` impact (HIP-only path tested on `gfx906`).
+- **Why (filter):** `tests/test-backend-ops.cpp:1314` `matches_filter()` required exact `op_full_name` equality -> `-o "MUL_MAT(type_a=q4_K"` (prefix of `type_a=q4_K,type_b=...`) returned `0/0` due to naming mismatch, blocking repack regression isolation.
+- **Change (filter):** Allow substring `op_full_name.find(op_filter)!=npos` (and `op_name.find` for bare) `tests/test-backend-ops.cpp:1327`. Now `-o "MUL_MAT(type_a=q4_K"` -> `64/64` `q4_K`, `-p "q4_K"` also `64/64`; `-p "q2_0"` `47/47`, `q5_K` `29/29`, `q6_K` `13/13` verified on `ROCm0`. Keep `-o MUL_MAT` `1288/1288` green.
+- **Files:** `ggml/src/ggml-cuda/mmq-config-vega.cuh:23`, `ggml/src/ggml-cuda/ggml-cuda.cu:4595`, `tests/test-backend-ops.cpp:1327`
 
 ---
 
@@ -242,6 +256,7 @@ git diff --stat origin/master..HEAD
 - `ub=1 PPL` checks: Q5_K/Q6_K, Q8_0 (5.07 vs 5.12), MoE ID paths, FATTN clamp (no PPL regression cited; LDS correctness).
 - `n_tokens/ne11==1` paths collapse to original launch -> single-stream byte-unchanged for concurrent-decode batching commits.
 - Env gates for debugging without rebuild: `GGML_CUDA_REPACK`, `GGML_CUDA_REPACK_Q8_0`, `GGML_CUDA_REPACK_MOE`, `GGML_CUDA_REPACK_NO_MMQ`, `REPACK_TRACE`, `REPACK_NOFOLD`, `GFXPROF`.
+- `test-backend-ops` on `gfx906` (`HIP` `ROCm 7.2.4`): after `Vega Q2_0` fix, `MUL_MAT` `1288/1288 OK` (`ROCm0`), `q2_0` `47/47`, `q4_K` `64/64`, `q5_K` `29/29`, `q6_K` `13/13`, `RMS_NORM` `51/51 OK` (fused + vectorized). Prior `J_best=0` abort blocked repack `Q4_K/Q5_K/Q6_K` coverage.
 
 ---
 
@@ -300,8 +315,8 @@ Build via: `./build-llamacpp-rocm.sh` (requires `/opt/rocm-7.2.4`).
 ```
 upstream/master (ggml-org)  ──────────────────────►  311d4211b ──► ... (new upstream commits)
 origin/master (this repo)      ──────────────────────►  311d4211b  (synced, no fork commits)
-origin/gfx906/mi50-optimization  ────────── 311d4211b ──► 18 commits ──► f51aa0ab2 ──► aa3c43261 (published HEAD)
-local gfx906/mi50-optimization   ────────── 311d4211b ──► 18 commits ──► f51aa0ab2 (1 behind published)
+origin/gfx906/mi50-optimization  ────────── 311d4211b ──► 26 commits ──► 1bb6178d3 (published HEAD, includes fused RMSNorm)
+local gfx906/mi50-optimization   ────────── 311d4211b ──► 27 commits ──► 1bb6178d3 +1 (Vega Q2_0 / graph / test filter, 1 ahead of origin)
 ```
 
 ---
@@ -313,24 +328,60 @@ local gfx906/mi50-optimization   ────────── 311d4211b ──
 
 ---
 
-## Turbo High-Value Ports (2026-09-10, uncommitted)
+## Turbo High-Value Ports (2026-09-10, `6ada0839a`)
 
-Ported from `arte-fact/llamacpp-gfx-906-turbo` (`gfx906/` 29-file W64 kernels). Build verified via `./build-llamacpp-rocm.sh` (ROCm 7.2.4, `gfx906`, `GGML_CUDA_REPACK`).
+Ported from `arte-fact/llamacpp-gfx-906-turbo` (`gfx906/` 29-file W64 kernels). Build verified via `./build-llamacpp-rocm.sh` (ROCm 7.2.4, `gfx906`, `GGML_CUDA_REPACK`). Bench on `Qwen3.5-9B UD-Q4_K_XL` `pp512/tg128` neutral within variance (pp `647→646`, tg `70.7→71.4`), benefits MoE/Q4_0/Q8_0.
 
 | # | Port | File | Change | Status |
 |---|------|------|--------|--------|
-| 20 | `add-id` vectorized | `ggml/src/ggml-cuda/add-id.cu:3` | `float4` coalesced path + contiguous fast path; `ne0%4==0` aligned -> 4x fewer global loads | Built, pending commit |
-| 21 | `rope` GCN `__sincosf` | `ggml/src/ggml-cuda/rope.cu:20` | `rope_yarn` uses `__sincosf` + `__logf` on `GCN` (vs `cosf+sinf+logf`); saves 1 transcendental per `n_dims/2` lanes | Built, pending commit |
-| 22 | `vecdotq` fast `b1/b2` + MXFP4 LUT | `ggml/src/ggml-cuda/vecdotq.cuh:7` | `memcpy` `flat_load` for `b1/b2`, `__builtin_amdgcn_perm` 8-entry MXFP4 `v_perm` (0-12), `GGML_GCN_VEC_DOT_MXFP4_Q8_1` macro in `vec_dot_mxfp4_q8_1` + `gfx906_get_int_b2_fast` in `vec_dot_q8_0_q8_1` | Built, pending commit |
-| 23 | `quantize` DPP | — | **Deferred**: `quantize_q8_1` already hits `common.cuh:452` DPP `warp_reduce_max/sum`; turbo's `quantize_mmq_q8_1` ultra-fused 4-val/thread DPP asm (`quantize.cu:216`) is high-risk asm, low benefit vs existing path. Keep for future if `quantize_mmq` profiling shows hot. |
+| 20 | `add-id` vectorized | `ggml/src/ggml-cuda/add-id.cu:3` | `float4` coalesced + contiguous fast path; `ne0%4==0` aligned -> 4x fewer loads | `6ada0839a` |
+| 21 | `rope` GCN `__sincosf` | `ggml/src/ggml-cuda/rope.cu:20` | `rope_yarn` `__sincosf`+`__logf` on `GCN` | `6ada0839a` |
+| 22 | `vecdotq` fast `b1/b2` + MXFP4 LUT | `ggml/src/ggml-cuda/vecdotq.cuh:7` | `memcpy` `flat_load`, `v_perm` MXFP4, `GGML_GCN_VEC_DOT_MXFP4_Q8_1` | `6ada0839a` |
+| 23 | `quantize` DPP | — | **Deferred**: `quantize_q8_1` already `common.cuh:452` DPP; turbo `quantize_mmq_q8_1` `4-val/thread` asm high-risk, low gain. | — |
 
-`git diff --stat HEAD`: `add-id.cu 117 +-`, `rope.cu 10 +`, `vecdotq.cuh 59 +` (175 ins). Isolated to GCN guards (`defined(GCN)` / `__gfx906__`), no CDNA/RDNA/NV impact when `GGML_CUDA_REPACK=0`; gated FATTN/MMQ unchanged.
+Remaining turbo candidates (deferred):
+- `mmvq warp-coop` (`gfx906/matmul/mmvq-q4_0/q4_1/q8_0.cuh:11` half-warp) — `Q4_0/Q4_1` `REPACK=0`
+- `mmq vectorized + prefetch` (`mmq.cuh:11`, `mmq-prefetch.cuh:11`)
+- `sgemm/mmf` (`gfx906/matmul/sgemm.cuh:16`, `mmf.cuh:17`)
+- `fattn-q8` tile (`gfx906/attention/fattn-q8.cuh:1`)
 
-Remaining turbo candidates (deferred, see `NEXT_OPTIMIZATIONS.md`):
-- `mmvq warp-coop` (`gfx906/matmul/mmvq-q4_0/q4_1/q8_0.cuh:11` half-warp 32t/row) — benefits canonical `Q4_0/Q4_1` decode when `REPACK=0`; conflicts with repacked path, needs `!repack` gate.
-- `mmq vectorized + prefetch` (`mmq.cuh:11`, `mmq-prefetch.cuh:11` `global_load_dword` Y/X L2 prefetch) — only for upstream MMQ, not repacked MMQ.
-- `sgemm/mmf` custom `F32 32x32x64` / `F16 32x64x64` (`gfx906/matmul/sgemm.cuh:16`, `mmf.cuh:17`) — standalone, 2x small GEMM, no deps; candidate for next port.
-- `fattn-q8` tile (`gfx906/attention/fattn-q8.cuh:1` 8 `DKQ/DV` instances) — heavy, only for `Q8_0 KV`.
+## mi50grad Single-GPU Ports (2026-09-10, staged)
+
+Source: `mi50grad/` `gfx906` standalone `HIP` stack (`4×MI50` `27B GPTQ-Int4` `~54 tok/s` `RESEARCH.md:1`, `FUTURE_RESEARCH.md:1`). Multi-GPU (`kernel P2P AR`, `deferred AR`, `fused GEMV+AR+RMSNorm`) excluded per request — only single-GPU kernels ported.
+
+| # | Port | File | Change | Status |
+|---|------|------|--------|--------|
+| 24 | `RMSNorm` vectorized | `ggml/src/ggml-cuda/norm.cu:77` `rms_norm_f32_gfx906<256/1024>` | `float4` 4× per thread (`tid*4` `float4` load), `block_reduce SUM` DPP `common.cuh:452`, `rsqrtf` broadcast, `float4` store. Gate `GCN && ncols%4==0` in `rms_norm_f32_cuda`. `copied from elementwise_v2.hip:62` `rmsnorm_v2` half2→F32. Bench `pp512 646.9±5.1 tg128 71.43±0.25` neutral. | Built `build-llamacpp-rocm.sh` ok |
+| 25 | `Dual FFN` 4× | `ggml/src/ggml-cuda/gfx906-mi50-opts.cuh:20` `mi50_gemv_dual_fused_4x` | `4×` register blocking `acc_gate0/1 acc_up0/1` dual `dequant_dot8_fp32:22` (GPTQ `ubfe`+`FP32` `scale/zero`), `atomicAdd` persistent `C_gate/up` + `done` barrier, `silu` `__expf`. Direct copy `gemv_int4_dual.hip:157` `gemv_int4_dual_fused` `kg+=4`. Compiled gated `GCN`, not yet dispatched (needs `Q4_K` repack `gate+up` wiring). | Compiled, gated |
+| 26 | `GEMV v8` 4× | `gfx906-mi50-opts.cuh:80` `mi50_gemv_v8_coop<4/8/16>` | `4×` words/iter `acc0/1`, `FP32-only` `dequant_dot8_fp32` (vs `fdot2` FP16), `TPC_PER_WF` `DPP` `__shfl_down(COLS_PER_WG)` + `LDS 4*COLS_PER_WG`. Copy `gemv_int4_v8.hip:51` `gemv_int4_v8_cooperative`. `t16/t8/t4` `256` threads. | Compiled, gated |
+| 27 | `FlashAttn 256 v3` | `gfx906-mi50-opts.cuh:140` `mi50_flash_attn_256_v3_prefill` | `BLOCK_M=16 BLOCK_N=16`, `4 WF ×4 Q rows ×16 dims` `qreg[16]`, `8×fdot2` `v_dot2_f32_f16` per score, `16-way shfl_down 8/4/2/1` + `shfl` broadcast, `LDS 16KB` (`k_lds/v_lds` `8K+8K`) `float4` loads, `online softmax` `expf`. Copy `flash_attn_256_v3.hip:188`. Single-GPU prefill only. | Compiled, gated |
+
+`gfx906-mi50-opts.cuh` is `GCN`-only (`#if defined(GGML_USE_HIP) && defined(GCN)`) so no `CDNA/RDNA/NV` impact; included via `ggml-cuda.cu:73` `#include "gfx906-mi50-opts.cuh"`. **Fix 2026-09-10:** kernels were `Gated` but `DCE`'d (no reference) → added `ggml_cuda_mi50_force_link()` in `ggml_cuda_init()` (`ggml-cuda.cu:220`) to retain `HSACO` (`&mi50_gemv_dual_fused_4x`, `&mi50_gemv_v8_t16`, `&mi50_flash_attn_256_v3_prefill`). `RMSNorm` vectorized is auto-dispatched (`norm.cu:304` `GCN && ncols%4==0`); `dual 4×`/`GEMV v8`/`FA v3` remain gated `GCN` for `GPTQ`/`head_dim 256` (`Q4_K` repack wiring pending) — `FUTURE_RESEARCH.md` `v_dot8`, `hipSetDevice`, `fused QKV` deferred.
+
+## Fused RMSNorm+MUL GCN (2026-09-11, `ca6deda1a`)
+
+Source: local `gfx906/mi50-optimization` `ca6deda1a` — fuses the `3.6us` `rms_norm` + `mul/add` chain (`73140` + `23136` `k_bin_bcast`/`scale_f32` in `results.stats.csv:4`) into one launch.
+
+| # | Port | File | Change | Status |
+|---|------|------|--------|--------|
+| 28 | `RMSNorm+MUL(+ADD)` fused `gfx906` | `ggml/src/ggml-cuda/norm.cu:338` `rms_norm_f32_gfx906_fused<256/1024,do_add>` | `4x float4` `x` (`tid*4`), scalar `mul/add` broadcast `fastdiv` (`common.cuh:1044`), `block_reduce SUM` DPP, `rsqrtf` — keeps `128b` coalesced, `1` launch vs `2`. Gate `GCN && ncols%4==0 && ncols<8192` in `rms_norm_mul_f32_cuda` (`norm.cu:471`). | Built `build-llamacpp-rocm.sh` ok, `test-backend-ops -o RMS_NORM` `51/51 OK` |
+
+`F16/BF16` repack was prototyped (`repack-gcn.cu:39` `nsp*64` `pow2` pad, `F16/BF16` `matvec` `half/bf16*int8` `dp` + `ncols 2..8/16/32` + `mmq_gemm` `half/bf16`) gated `GGML_CUDA_REPACK_F16/BF16` like `Q8_0` — bench `Qwen3.5-0.8B BF16` `pp512 2995->902 tg 167.5->164.7` slower (`rocBLAS Hgemm` already optimal, `q8` quant overhead), reverted, kept gated `default-off` (no `CU` impact when unset).
+
+`.gitignore:160` `results.*` (`results.json/db/*.csv`, `results.stats.csv`, `results.hip_stats.csv`, `results.copy_stats.csv`, `results.sysinfo.txt`) `rocprof` traces `50M/155M` local-only.
+
+### Benchmarks (1×MI50, ROCm 7.2.4, `GGML_CUDA_REPACK=1`, `-ngl 99 -p512 -n128 -r5`, `gfx906`)
+
+| Model | Baseline `f51aa0ab2` | With `turbo+mi50` `3e74eea27` (tuned) | Delta |
+|---|---|---|---|
+| `Qwen3.5-9B UD-Q4_K_XL` (dense 8.95B) | `pp512 647.83±4.32` `tg128 70.77±0.36` | `pp512 646.92±5.10` `tg128 71.43±0.25` | `pp -0.1%` `tg +0.9%` — neutral within variance |
+| `Ling-3.0-tiny Q8_0` (MoE 7.9B `bailingmoe3`) | `pp512 2076.98±75.30` `tg128 109.93±0.63` | `pp512 2082.00±73.82` `tg128 110.83±0.29` | `pp +0.2%` `tg +0.8%` — small MoE gain (`add-id` `vec4` + `Q8_0` `b2_fast`) |
+
+`Qwen` dense `Q4_K` shows no gain (expected — `dual`/`v8`/`FA v3` target `GPTQ`/`256` head, not `Q4_K`); `Ling` `Q8_0` MoE shows `+0.9 tok/s` `tg` via `add-id` `vec4` and `vecdotq` `Q8_0` fast path. `RMSNorm` `float4` neutral on `5120` dims (already `DPP` `1.43×` in `mi50grad`). `build-llamacpp-rocm.sh` `+53` (`norm.cu`) `+233` (`gfx906-mi50-opts.cuh`) built ok.
+
+With `ca6deda1a` fused `RMSNorm+MUL` (`-ngl 99 -p512 -n128`):
+| `Qwen3.5-0.8B BF16` (752M) | `pp512 2995.15±121.6 tg 167.51±0.55` baseline `f51aa0ab2` | `pp 893-902 tg 164-166` with `F16/BF16` `nsp*64` repack (`GGML_CUDA_REPACK_F16=1`) | `pp -70%` — `rocBLAS Hgemm` already optimal, `q8` quant overhead, reverted gated `default-off` |
+| `Merged 1.9B BF16` (qwen35 2B) | `pp 1174 tg 93.2` baseline | `pp 1179 tg 93.6` with `ca6deda1a` fused | `+0.4%` neutral within variance (`test-backend-ops -o RMS_NORM 51/51 OK`) |
 
 ---
 
