@@ -47,10 +47,15 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
 
     GGML_ASSERT(ffn_up && ffn_gate && glu);
 
-    // GCN-repacked weights cannot go through the fused gate/up kernels
+    // GCN-repacked weights cannot go through the fused gate/up kernels; the
+    // plain gate/up/glu pattern has its own repacked kernel (ggml_cuda_try_fuse)
     if ((ffn_up->src[0]->buffer   && ggml_backend_buft_is_cuda_repack(ffn_up->src[0]->buffer->buft)) ||
         (ffn_gate->src[0]->buffer && ggml_backend_buft_is_cuda_repack(ffn_gate->src[0]->buffer->buft))) {
-        return false;
+        const bool has_scale = ggml_get_src_scale(ffn_up, 0) != nullptr || ggml_get_src_scale(ffn_gate, 0) != nullptr;
+        return !has_bias && !has_scale && glu->op == GGML_OP_GLU &&
+            glu->src[0] == ffn_gate && glu->src[1] == ffn_up && ffn_up->src[1] == ffn_gate->src[1] &&
+            ffn_up->src[2] == ffn_gate->src[2] && !ggml_get_op_params_i32(glu, 1) &&
+            ggml_cuda_repack_should_fuse_glu(ffn_up, ffn_gate, glu);
     }
 
     if (!is_mul_mat && !is_mul_mat_id) {
