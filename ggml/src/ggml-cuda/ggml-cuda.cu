@@ -3688,6 +3688,16 @@ namespace gfxprof {
         } else {
             snprintf(buf, sizeof buf, "%s", ggml_op_name(node->op));
         }
+        static const bool names = getenv("GFXPROF_NAMES") != nullptr;
+        if (names) {
+            // node name without the "-<layer>" suffix, e.g. "CONT [conv_input]"
+            std::string nm = node->name;
+            const size_t dash = nm.rfind('-');
+            if (dash != std::string::npos && nm.find_first_not_of("0123456789", dash + 1) == std::string::npos) {
+                nm.resize(dash);
+            }
+            return std::string(buf) + " [" + nm + "]";
+        }
         return std::string(buf);
     }
     static void add(const ggml_tensor * node, float ms) {
