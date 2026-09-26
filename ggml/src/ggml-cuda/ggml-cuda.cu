@@ -2067,6 +2067,50 @@ static bool ggml_cuda_f32_multi_ok(const ggml_tensor * mm) {
     return ggml_cuda_f32_multi_group(mm) &&
         x->ne[1] == 1 && x->ne[2] == 1 && x->ne[3] == 1 && x->nb[0] == sizeof(float) && ggml_is_contiguous(mm);
 }
+
+// F32 single-column matvecs sharing their x (grouped by graph_optimize): one launch over the
+// concatenated rows. Returns the number of extra nodes fused, 0 if the pattern does not apply.
+int ggml_cuda_try_fuse_f32_multi(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+#if defined(GGML_USE_HIP)
+    ggml_tensor * node = cgraph->nodes[i];
+    if (!ggml_cuda_f32_multi_ok(node) || ggml_cuda_info().devices[cuda_ctx->device].warp_size != 64) {
+        return 0;
+    }
+    int n = 1;
+    while (n < 3 && i + n < cgraph->n_nodes && ggml_cuda_f32_multi_ok(cgraph->nodes[i + n]) &&
+            cgraph->nodes[i + n]->src[1] == node->src[1] && (cgraph->nodes[i + n]->flags & GGML_TENSOR_FLAG_COMPUTE)) {
+        n++;
+    }
+    bool aligned = (uintptr_t) node->src[1]->data % 16 == 0;
+    for (int k = 0; k < n; k++) {
+        aligned &= (uintptr_t) cgraph->nodes[i + k]->src[0]->data % 16 == 0;
+    }
+    if (n < 2 || !aligned) {
+        return 0;
+    }
+    f32_multi_args args = {};
+    uint32_t waves = 0;
+    for (int k = 0; k < 3; k++) {
+        args.start[k] = waves;
+        if (k < n) {
+            const ggml_tensor * mm = cgraph->nodes[i + k];
+            args.A[k]    = (const float *) mm->src[0]->data;
+            args.y[k]    = (float *) mm->data;
+            args.lda[k]  = mm->src[0]->nb[1] / sizeof(float);
+            args.rows[k] = (uint32_t) mm->src[0]->ne[1];
+            waves += args.rows[k];
+        } else {
+            args.start[k] = UINT32_MAX;
+        }
+    }
+    gcn_f32_matvec_rows_multi<<<(waves + 3) / 4, 256, 0, cuda_ctx->stream()>>>(args, (const float *) node->src[1]->data);
+    CUDA_CHECK(cudaGetLastError());
+    return n - 1;
+#else
+    GGML_UNUSED_VARS(cuda_ctx, cgraph, i);
+    return 0;
+#endif // defined(GGML_USE_HIP)
+}
 #endif // defined(GGML_USE_HIP)
 
 // F32 GEMMs launched on GCN (gfx906), where rocBLAS on ROCm 7.1 ships no gfx906 Tensile for
