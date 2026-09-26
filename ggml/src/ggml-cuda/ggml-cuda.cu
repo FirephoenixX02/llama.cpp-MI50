@@ -3170,13 +3170,15 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     if (!disable_fusion) {
         for (int i = 0; i < cgraph->n_nodes; ++i) {
             ggml_tensor * a = cgraph->nodes[i];
-            if (!ggml_cuda_repack_q8_multi_ok(a)) {
+            const int kind = ggml_cuda_repack_q8_multi_group(a) ? 1 : (ggml_cuda_f32_multi_group(a) ? 2 : 0);
+            if (kind == 0) {
                 continue;
             }
             int placed = i;
             for (int j = i + 1; j < cgraph->n_nodes && placed - i < 2; ++j) {
                 ggml_tensor * b = cgraph->nodes[j];
-                if (b->src[1] != a->src[1] || !ggml_cuda_repack_q8_multi_ok(b) || b->src[0]->ne[0] != a->src[0]->ne[0]) {
+                const bool same_kind = kind == 1 ? ggml_cuda_repack_q8_multi_group(b) : ggml_cuda_f32_multi_group(b);
+                if (b->src[1] != a->src[1] || !same_kind || b->src[0]->ne[0] != a->src[0]->ne[0]) {
                     continue;
                 }
                 for (int k = j; k > placed + 1; --k) {
