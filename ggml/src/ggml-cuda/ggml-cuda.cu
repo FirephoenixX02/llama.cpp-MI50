@@ -4113,7 +4113,33 @@ static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_ev
 static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
-    if (!ggml_cuda_fusion_disabled()) {
+    const bool disable_fusion = ggml_cuda_fusion_disabled();
+
+    // move dense repacked Q8_0 matvecs that read the same activation next to each other so
+    // ggml_cuda_try_fuse can run them in one launch (runs before allocation; a moved node only
+    // needs its weight and that activation, both available at the earlier position)
+    if (!disable_fusion) {
+        for (int i = 0; i < cgraph->n_nodes; ++i) {
+            ggml_tensor * a = cgraph->nodes[i];
+            if (!ggml_cuda_repack_q8_multi_ok(a)) {
+                continue;
+            }
+            int placed = i;
+            for (int j = i + 1; j < cgraph->n_nodes && placed - i < 2; ++j) {
+                ggml_tensor * b = cgraph->nodes[j];
+                if (b->src[1] != a->src[1] || !ggml_cuda_repack_q8_multi_ok(b) || b->src[0]->ne[0] != a->src[0]->ne[0]) {
+                    continue;
+                }
+                for (int k = j; k > placed + 1; --k) {
+                    cgraph->nodes[k] = cgraph->nodes[k - 1];
+                }
+                cgraph->nodes[++placed] = b;
+            }
+            i = placed;
+        }
+    }
+
+    if (!disable_fusion) {
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
         // TODO: consolidate fusion paths in graph_optimize and graph_compute
         ggml_cuda_fusion_add_alloc_deps(cuda_ctx, cgraph, params);

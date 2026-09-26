@@ -2549,6 +2549,21 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         return 2;
     }
 
+    // (after the GLU fusions, which own gate/up pairs) dense repacked Q8_0 matvecs sharing their activation (grouped by graph_optimize)
+    if (ggml_cuda_repack_q8_multi_ok(node)) {
+        int n = 1;
+        while (n < 3 && i + n < cgraph->n_nodes && ggml_cuda_repack_q8_multi_ok(cgraph->nodes[i + n]) &&
+                cgraph->nodes[i + n]->src[1] == node->src[1] &&
+                cgraph->nodes[i + n]->src[0]->ne[0] == node->src[0]->ne[0] &&
+                (cgraph->nodes[i + n]->flags & GGML_TENSOR_FLAG_COMPUTE)) {
+            n++;
+        }
+        if (n >= 2) {
+            ggml_cuda_mul_mat_repacked_multi(*cuda_ctx, cgraph->nodes + i, n);
+            return n - 1;
+        }
+    }
+
     return 0;
 }
 
