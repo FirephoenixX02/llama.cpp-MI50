@@ -2564,6 +2564,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         }
     }
 
+    if (const int n = ggml_cuda_try_fuse_f32_multi(cuda_ctx, cgraph, i)) {
+        return n;
+    }
+
     return 0;
 }
 
