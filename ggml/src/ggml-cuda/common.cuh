@@ -640,20 +640,31 @@ GGML_GCN_DPP_F32(ggml_gcn_max_xor8_f32, "s_nop 1\n", "row_ror:8",           "v_m
 
 #undef GGML_GCN_DPP_F32
 
-// xor-lane transfer of a 32-bit payload, for the max steps without a
-// DPP-fusable VOP2. off in {4, 16}.
+// Pure xor-lane transfer of a 32-bit payload. off in {1, 2, 4, 8, 16}.
 template <int off>
 static __device__ __forceinline__ int ggml_gcn_xfer_xor_i32(const int x) {
-    static_assert(off == 4 || off == 16, "unsupported xor offset");
     int d;
-    if constexpr (off == 4) {
+    if constexpr (off == 1) {
+        asm volatile("s_nop 4\n"
+                     "v_mov_b32_dpp %0, %1 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf"
+                     : "=v"(d) : "v"(x) : "memory");
+    } else if constexpr (off == 2) {
+        asm volatile("s_nop 4\n"
+                     "v_mov_b32_dpp %0, %1 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf"
+                     : "=v"(d) : "v"(x) : "memory");
+    } else if constexpr (off == 4) {
         // No single-op swap-of-4 on Vega: two masked row shifts.
         asm volatile("v_mov_b32 %0, %1\n"
                      "s_nop 1\n"
                      "v_mov_b32_dpp %0, %1 row_shl:4 row_mask:0xf bank_mask:0x5\n"
                      "v_mov_b32_dpp %0, %1 row_shr:4 row_mask:0xf bank_mask:0xa\n"
                      : "=v"(d) : "v"(x) : "memory");
+    } else if constexpr (off == 8) {
+        asm volatile("s_nop 4\n"
+                     "v_mov_b32_dpp %0, %1 row_ror:8 row_mask:0xf bank_mask:0xf"
+                     : "=v"(d) : "v"(x) : "memory");
     } else {
+        static_assert(off == 16, "unsupported xor offset");
         // ds_swizzle is a single in-place permutation (no LDS storage),
         // cheaper than the bpermute lowering of __shfl_xor.
         asm volatile("ds_swizzle_b32 %0, %1 offset:swizzle(SWAP,16)\n"
