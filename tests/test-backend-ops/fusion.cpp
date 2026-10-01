@@ -1663,6 +1663,36 @@ struct test_dsv4_hc_chain : public test_case {
     }
 };
 
+// b + a * sigmoid(g) with g one value per row (fused on some backends)
+struct test_sigmoid_mul_add : public test_case {
+    const std::array<int64_t, 4> ne;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "SIGMOID_MUL_ADD";
+    }
+
+    std::string vars() override {
+        return VARS_TO_STR1(ne);
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    test_sigmoid_mul_add(std::array<int64_t, 4> ne = {2560, 1, 1, 1}) : ne(ne) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data());
+        ggml_set_name(a, "a");
+        ggml_tensor * b = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data());
+        ggml_set_name(b, "b");
+        ggml_tensor * g = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 1, ne[1], ne[2], ne[3]);
+        ggml_set_name(g, "g");
+        ggml_tensor * out = ggml_add(ctx, b, ggml_mul(ctx, a, ggml_sigmoid(ctx, g)));
+        ggml_set_name(out, "out");
+        return out;
+    }
+};
+
 // GGML_OP_SSM_CONV + GGML_OP_ADD (channel-wise bias, optional) + GGML_OP_UNARY(SILU) (fused operation)
 struct test_ssm_conv_bias_silu : public test_case {
     const ggml_type type;
@@ -4984,6 +5014,10 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 32,   8, 1));
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,   1, 1, false, 4));
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,  64, 1, false, 4));
+
+    test_cases.emplace_back(new test_sigmoid_mul_add({2560, 1, 1, 1}));
+    test_cases.emplace_back(new test_sigmoid_mul_add({2560, 7, 1, 1}));
+    test_cases.emplace_back(new test_sigmoid_mul_add({333, 5, 3, 1}));
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)
