@@ -2953,6 +2953,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 
                 ggml_cuda_internal_async_join(*cuda_ctx, node);
                 ggml_cuda_repack_xq_invalidate(*cuda_ctx, node);
+                cuda_ctx->cur_cgraph = cgraph;
                 int nodes_to_skip = ggml_cuda_fusion_disabled() ? 0 : ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
 
                 // only the first node of a fused group can join
@@ -2962,7 +2963,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 
                 if (nodes_to_skip != 0) {
                     for (int j = 1; j <= nodes_to_skip; ++j) {
-                        ggml_cuda_repack_xq_invalidate(*cuda_ctx, cgraph->nodes[i + j]);
+                        ggml_cuda_repack_xq_invalidate(*cuda_ctx, cgraph->nodes[i + j], cgraph->nodes[i + nodes_to_skip]);
                     }
 #ifdef GGML_CUDA_DEBUG
                     const int last_fused = i + nodes_to_skip;
