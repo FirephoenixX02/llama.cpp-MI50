@@ -3027,6 +3027,7 @@ struct test_rms_norm_mul_rope : public test_case {
     const int n_rot;
     const std::string layout;
     const ggml_op reused_op; // reuse RMS_NORM as the weight or MUL as the frequency factors
+    int rope_dims = 0; // rotated dims (0: all of ne[0])
 
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
@@ -3042,6 +3043,9 @@ struct test_rms_norm_mul_rope : public test_case {
         }
         if (n_rot > 0) {
             s += "," + VAR_TO_STR(n_rot);
+        }
+        if (rope_dims > 0) {
+            s += "," + VAR_TO_STR(rope_dims);
         }
         if (reused_op != GGML_OP_NONE) {
             s += ",reuse=" + std::string(ggml_op_name(reused_op));
@@ -3114,7 +3118,7 @@ struct test_rms_norm_mul_rope : public test_case {
             const float freq_scale = yarn ? 1.0f/256 : 1.0f;
             const float ext_factor = yarn ? 1.0f : 0.0f;
 
-            const int n_dims = n_rot > 0 ? n_rot : (int) ne[0];
+            const int n_dims = rope_dims > 0 ? rope_dims : (n_rot > 0 ? n_rot : (int) ne[0]);
             ggml_tensor * freq = reused_op == GGML_OP_MUL ? a : nullptr;
             if (unaligned_rope) {
                 pos = ggml_view_1d(ctx, pos, n_pos, sizeof(int32_t));
@@ -14332,6 +14336,30 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     }
 
 
+    // attention q/k norm + interleaved M-RoPE (partial rotary), with and without the K cache write
+    for (int mode : { GGML_ROPE_TYPE_IMROPE, GGML_ROPE_TYPE_MROPE }) {
+        for (int dims : { 0, 64 }) {
+            for (bool sr : { false, true }) {
+                for (int64_t nt : { 1, 3 }) {
+                    auto * t = new test_rms_norm_mul_rope({256, sr ? 2 : 24, nt, 1}, 1e-6f, false, sr, true, mode);
+                    t->rope_dims = dims;
+                    test_cases.emplace_back(t);
+                }
+            }
+        }
+    }
+    // attention q/k norm + interleaved M-RoPE (partial rotary), with and without the K cache write
+    for (int mode : { GGML_ROPE_TYPE_IMROPE, GGML_ROPE_TYPE_MROPE }) {
+        for (int dims : { 0, 64 }) {
+            for (bool sr : { false, true }) {
+                for (int64_t nt : { 1, 3 }) {
+                    auto * t = new test_rms_norm_mul_rope({256, sr ? 2 : 24, nt, 1}, 1e-6f, false, sr, true, mode);
+                    t->rope_dims = dims;
+                    test_cases.emplace_back(t);
+                }
+            }
+        }
+    }
     test_cases.emplace_back(new test_rms_norm_mul_rope({128, 4, 7, 2}));
     test_cases.emplace_back(new test_rms_norm_mul_rope({128, 4, 7, 2}, 1e-6f, false, true));
 

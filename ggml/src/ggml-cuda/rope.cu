@@ -775,6 +775,18 @@ void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope
     ggml_cuda_op_rope_impl<true>(ctx, rope, set_rows);
 }
 
+// the f32 result rounded to f32 before the store converts it: an f16 store would otherwise let the compiler fuse
+// the last multiply-add into a single rounding to f16 (v_fma_mixlo_f16), unlike ROPE followed by SET_ROWS
+template <typename D>
+static __device__ __forceinline__ D rope_store_cast(float v) {
+#if defined(GGML_USE_HIP)
+    if constexpr (!std::is_same_v<D, float>) {
+        asm volatile("" : "+v"(v));
+    }
+#endif // defined(GGML_USE_HIP)
+    return ggml_cuda_cast<D>(v);
+}
+
 // fused RMS_NORM + MUL + ROPE (+ VIEW + SET_ROWS)
 // one block per row: block_reduce gives the norm scale, then each thread applies mul and rope to the elements it owns
 template <int block_size, bool has_ff, typename D, bool supports_mrope>
@@ -844,8 +856,8 @@ static __global__ void rms_norm_mul_rope_f32(
                 const float x1 = scale * xc[ix1] * mulc[fastmodulo(ix1, mul_ncols_packed)];
 
                 if (i0 >= n_dims) {
-                    dstc[ix0] = ggml_cuda_cast<D>(x0);
-                    dstc[ix1] = ggml_cuda_cast<D>(x1);
+                    dstc[ix0] = rope_store_cast<D>(x0);
+                    dstc[ix1] = rope_store_cast<D>(x1);
                     continue;
                 }
 
@@ -858,8 +870,8 @@ static __global__ void rms_norm_mul_rope_f32(
                 float sin_theta;
                 rope_yarn<true>(theta_base/freq_factor, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
 
-                dstc[ix0] = ggml_cuda_cast<D>(x0*cos_theta - x1*sin_theta);
-                dstc[ix1] = ggml_cuda_cast<D>(x0*sin_theta + x1*cos_theta);
+                dstc[ix0] = rope_store_cast<D>(x0*cos_theta - x1*sin_theta);
+                dstc[ix1] = rope_store_cast<D>(x0*sin_theta + x1*cos_theta);
             }
 
             if constexpr (block_size > WARP_SIZE) {
