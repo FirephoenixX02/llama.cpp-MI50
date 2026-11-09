@@ -2006,6 +2006,15 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
 
     ggml_tensor * node = cgraph->nodes[i];
 
+    // recurrent conv step (decode / verify): CONCAT -> state-tail CPYs (+ SSM_CONV -> SILU) in one
+    // launch, with the conv-state GET_ROWS elided when it feeds only this step. Returns >= 0 iff handled.
+    if (node->op == GGML_OP_CONCAT) {
+        const int n = ggml_cuda_try_conv_step_fusion(*cuda_ctx, cgraph, i);
+        if (n >= 0) {
+            return n;
+        }
+    }
+
     // SIGMOID -> MUL -> ADD: b + a * sigmoid(g), g one value per row (shared-expert gate)
     if (node->op == GGML_OP_UNARY && ggml_get_unary_op(node) == GGML_UNARY_OP_SIGMOID && i + 2 < cgraph->n_nodes) {
         ggml_tensor * mul = cgraph->nodes[i + 1];

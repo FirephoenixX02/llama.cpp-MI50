@@ -4283,6 +4283,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     continue;
                 }
 
+                // a conv-state gather read in place by its fused conv step (ported furnace 3a30ac2c2)
+                if (node->op == GGML_OP_GET_ROWS && ggml_cuda_conv_state_gather_elidable(cgraph, node)) {
+                    continue;
+                }
+
                 if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
                     continue;
                 }
@@ -4499,6 +4504,12 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
     const bool disable_fusion = ggml_cuda_fusion_disabled();
+
+    // move the conv step's SSM_CONV -> SILU behind its CONCAT's state-tail CPYs so the step
+    // fusion covers them (pre-allocation; the moved nodes need only the concat and the weights)
+    if (!disable_fusion) {
+        ggml_cuda_conv_step_graph_optimize(cgraph);
+    }
 
     // move dense repacked Q8_0 matvecs that read the same activation next to each other so
     // ggml_cuda_try_fuse can run them in one launch (runs before allocation; a moved node only
