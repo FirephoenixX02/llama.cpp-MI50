@@ -2721,6 +2721,15 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         }
     }
 
+    // recurrent conv step (decode / verify): CONCAT -> state-tail CPYs (+ SSM_CONV -> SILU) in one
+    // launch, with the conv-state GET_ROWS elided when it feeds only this step. Returns >= 0 iff handled.
+    if (node->op == GGML_OP_CONCAT) {
+        const int n = ggml_cuda_try_conv_step_fusion(*cuda_ctx, cgraph, i);
+        if (n >= 0) {
+            return n;
+        }
+    }
+
     if (node->op == GGML_OP_RMS_NORM) {
         if (int n = ggml_cuda_try_fuse_gdn_prologue(cuda_ctx, cgraph, i)) {
             return n;
