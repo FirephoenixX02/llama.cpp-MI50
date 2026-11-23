@@ -633,8 +633,8 @@ static bool ggml_cuda_fattn_tile_q8_0_native(const int device, const ggml_tensor
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
     const int cc = ggml_cuda_info().devices[device].cc;
-    if (ggml_flash_attn_ext_bias_is_indexed(dst) || dst->src[5] != nullptr) {
-        return false; // indexed bias and kv_rows keep the stock tile launch
+    if (ggml_flash_attn_ext_bias_is_indexed(dst)) {
+        return false; // the native loaders do not apply an indexed bias
     }
     if (!(K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_Q8_0 && GGML_CUDA_CC_IS_GCN(cc) &&
             K->ne[0] == V->ne[0] && K->ne[0] <= 256 && K->ne[0] % 32 == 0 && Q->ne[1] > 2)) {
@@ -652,8 +652,8 @@ static bool ggml_cuda_fattn_tile_v_q8_0_native(const int device, const ggml_tens
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
     const int cc = ggml_cuda_info().devices[device].cc;
-    if (ggml_flash_attn_ext_bias_is_indexed(dst) || dst->src[5] != nullptr) {
-        return false; // indexed bias and kv_rows keep the stock tile launch
+    if (ggml_flash_attn_ext_bias_is_indexed(dst)) {
+        return false; // the native loaders do not apply an indexed bias
     }
     if (!(K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_Q8_0 && GGML_CUDA_CC_IS_GCN(cc) &&
             K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0 && Q->ne[1] > 2)) {
@@ -826,26 +826,30 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
 
     // without a bias only the MMA and vec kernels read K/V through kv_rows
     if (kv_rows) {
-        if (!(GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask)) {
+        if (GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask) {
+            float logit_softcap = 0.0f;
+            memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
+
+            // the vec kernel reads quantized/bf16/f8 K/V in place, the MMA kernel would convert the whole cache to f16
+            // only for K/V pairs with a compiled vec kernel, the f16 fallback of the vec kernel also converts the whole cache
+            const bool vec_rows = n_kv % FATTN_KQ_STRIDE == 0 &&
+                (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) && K->type != GGML_TYPE_F32 && V->type != GGML_TYPE_F32 &&
+                Q->ne[1] == 1 && logit_softcap == 0.0f && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr;
+            if (vec_rows) {
+                return BEST_FATTN_KERNEL_VEC;
+            }
+            return Q->ne[0] != 40 && Q->ne[0] != 72 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
+        }
+        // the tile and vector kernels read K/V through kv_rows on GCN
+        if (!(GGML_CUDA_CC_IS_GCN(cc) && mask)) {
             return BEST_FATTN_KERNEL_NONE;
         }
-        float logit_softcap = 0.0f;
-        memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
-
-        // the vec kernel reads quantized/bf16/f8 K/V in place, the MMA kernel would convert the whole cache to f16
-        // only for K/V pairs with a compiled vec kernel, the f16 fallback of the vec kernel also converts the whole cache
-        const bool vec_rows = n_kv % FATTN_KQ_STRIDE == 0 &&
-            (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) && K->type != GGML_TYPE_F32 && V->type != GGML_TYPE_F32 &&
-            Q->ne[1] == 1 && logit_softcap == 0.0f && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr;
-        if (vec_rows) {
-            return BEST_FATTN_KERNEL_VEC;
-        }
-        return Q->ne[0] != 40 && Q->ne[0] != 72 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
+        // fall through to the regular vector/tile selection
     }
 
     // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:
     // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
-    const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+    const bool can_use_vector_kernel = Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && n_kv % FATTN_KQ_STRIDE == 0;
 
 #if defined(GGML_USE_HIP)
     // HIP quantized-KV TILE/MMA paths materialize large F16 temporary buffers;
