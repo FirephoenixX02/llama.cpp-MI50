@@ -6,6 +6,13 @@
 //
 //   Q4_0 256/2/64   Q8_0 256/2/64   Q4_K 256/2/128   Q5_K 512/3/64   Q6_K 256/3/64
 //
+// J = 64 rows reswept with all 21 MMQ types (see RESULTS.md). Q8_0's J = 64 row went to
+// 512/3/64 (+31% at n = 64, its n >= 128 prefetch uses the J = 128 generic row), and the
+// types without gfx906 rows gained J = 64 rows for n >= 64:
+//
+//   Q1_0 512/1/128  Q2_0 512/2/128  IQ1_S 512/3/64  IQ2_XS/IQ2_S 512/3/64
+//   IQ2_XXS 512/3/128  IQ3_XXS 512/3/128  IQ3_S 512/3/128  IQ4_NL 512/3/128  MXFP4 512/2/128
+//
 // Keep K_vram at MMQ_ITER_K: larger values skip K work without failing a result check in
 // test-backend-ops (see RESULTS.md). J > 64 keeps the generic rows below; I=64 with J=128 is
 // 3x slower than the generic row for that J.
@@ -29,14 +36,14 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,   8, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,  32, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
-        CASE(GGML_TYPE_Q8_0, 256, 2, 64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_Q8_0, 512, 3, 64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,   8, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,  24, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,  32, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,  40, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
         CASE(GGML_TYPE_Q8_0, 256, 2, 64,  48, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
-        CASE(GGML_TYPE_Q8_0, 256, 2, 64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_Q8_0, 512, 3, 64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
 
         CASE(GGML_TYPE_Q4_K, 256, 2, 128,   8, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, MMQ_ITER_K, false, true);
         CASE(GGML_TYPE_Q4_K, 256, 2, 128,  16, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, MMQ_ITER_K, false, true);
@@ -73,6 +80,31 @@ static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_conf
         CASE(GGML_TYPE_Q6_K, 256, 3, 64,  40, GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K, MMQ_ITER_K, false, false);
         CASE(GGML_TYPE_Q6_K, 256, 3, 64,  48, GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K, MMQ_ITER_K, false, false);
         CASE(GGML_TYPE_Q6_K, 256, 3, 64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K, MMQ_ITER_K, false, false);
+
+        // J = 64 rows only (n >= 64 tokens; smaller n keeps the J < 64 generic rows).
+        // Timing sweep on MI50 over all 21 MMQ types (bench/mmq/RESULTS.md):
+        //   Q1_0 512/1/128  Q2_0 512/2/128  IQ1_S 512/3/64  IQ2_XXS/IQ3_XXS/IQ3_S/IQ4_NL
+        //   512/3/128  IQ2_XS/IQ2_S 512/3/64  MXFP4 512/2/128  Q8_0 J=64 512/3/64
+        CASE(GGML_TYPE_Q1_0,   512, 1, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_Q1_0,   512, 1, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_Q2_0,   512, 2, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_Q2_0,   512, 2, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_IQ1_S,  512, 3,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_IQ1_S,  512, 3,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_IQ2_XXS, 512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_IQ2_XXS, 512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_IQ2_XS, 512, 3,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_IQ2_XS, 512, 3,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_IQ2_S,  512, 3,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_IQ2_S,  512, 3,  64,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_IQ3_XXS, 512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_IQ3_XXS, 512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_IQ3_S,  512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_IQ3_S,  512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_IQ4_NL, 512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_IQ4_NL, 512, 3, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0, MMQ_ITER_K, false, false);
+        CASE(GGML_TYPE_MXFP4,  512, 2, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, MMQ_ITER_K, false, true);
+        CASE(GGML_TYPE_MXFP4,  512, 2, 128,  64, GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1, MMQ_ITER_K, false, false);
     }
 
     // J > 64 keeps the generic rows below. Do not widen the gfx906 rows to J >= 80: I=64 with
