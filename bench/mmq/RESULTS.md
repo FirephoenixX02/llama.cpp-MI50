@@ -445,3 +445,146 @@ q6_K 5374 -> 5216, q4_0 3739, q5_K 5478, q8_0 5570 (unchanged: it selects J=128,
 the ffn shape 5444 -> 3558 us (+53%). Model-level prefill does not move (9B pp512 999 vs
 1013, pp4096 963 vs 969; Spark pp4096 1737 vs 1800, high variance while the card is hot),
 because the local models prefill through `mmq_gemm_*_repacked` in `repack-gcn.cu`, not MMQ.
+
+## Full sweep of the remaining MMQ types + repack-kernel sweep (2026-11-28)
+
+Both sweeps follow the 2026-11-27 harness (one rebuild + one bench run per cell,
+checksums, CSV). Cells mirror the earlier K_vram 256 grid (27 cells).
+Driver: `bench/mmq/bench-sweep.py` (plain path) and `bench/mmq/repack-sweep.py`
+(repacked path); results in `bench-sweep.csv` (ck column appended, older rows
+empty) and `repack-sweep2.csv`. Rows run in 3 parallel git worktrees to keep the
+card and the CPUs busy; bench runs hold a lock so timings never overlap.
+
+### Harness changes (`bench/mmq/mmq-bench.cpp`)
+
+- Types: all 21 instantiable MMQ types now bench (the fork-only q1_0/q2_0/mxfp4
+  included). Every type gets `k=4096, m=4096, n=512` and `k=4096, m=12288, n=64`.
+  NVFP4 left out: the NVFP4 MMQ path only reaches Blackwell-class targets, not gfx906.
+  F16 is not an MMQ type (no tile-config rows consult it), so there is nothing to sweep.
+- IQ2_XXS/IQ2_XS/IQ1_S need an importance matrix to quantize; the bench passes a
+  dummy all-ones imatrix (timing is insensitive to the values, checksum stays
+  meaningful).
+- Quantized weights are cached to `MMQ_BENCH_CACHE` (default `/tmp/mmq-bench-cache`),
+  keyed type+k+m, so sweep cells skip the CPU quantization. Weights are re-derived
+  deterministically per shape.
+- The bench takes one type at a time (`a.out <reps> <type>`): cells where a type
+  exceeds the 64 KiB LDS limit abort in `J_best`, and per-type runs contain that
+  abort instead of killing the whole cell.
+- New mode `a.out <reps> <type> rp`: src0 goes into the CUDA repack buft (via
+  `ggml_backend_dev_get_extra_bufts`), so `ggml_mul_mat` dispatches to
+  `ggml_cuda_mul_mat_repacked` and the `MMQ_RP_*` knobs in `repack-gcn.cu` are
+  what is measured. `MMQ_BENCH_DUMP=1` prints the first outputs plus a per-64-row
+  energy breakdown, which is how the correctness bugs below were found.
+
+### Plain path findings
+
+1. **I=192 computes NaN for every type that does not abort, not just Q5_K.**
+   Each I=192 cell (nthreads 128/256/512) has checksum `-nan` for all types with
+   a legal row; the 2026-11-27 sweep saw this on Q5_K and assumed the others were
+   fine because no checksum was recorded for them. I=192 therefore must not be
+   landed for any type; the recorded timings from the I=192 cells are invalid.
+2. **At I >= 192 the large-LDS types (q2_K, q4_1, q5_1 and every IQ type) abort in
+   `J_best`**: their x tile needs more than 64 KiB and they define no J > 64 rows to
+   fall through to. Same class of trap as the I=256 abort from 2026-11-27, and it is
+   also what those types would do at runtime with such rows, so the aborts are the
+   expected behavior, not a harness bug.
+3. **The landed gfx906 rows validate.** Per type, landed cell vs best cell over all
+   27 cells, at the k=4096, m=4096, n=512 shape, valid (non-I=192) rows only:
+
+   | type | landed | landed us | best cell | best us | faster |
+   |------|--------|-----------|-----------|---------|--------|
+   | q4_0 | 256/2/64 | 1054 | 256/3/64 | 1052 | 0.2% |
+   | q4_K | 256/2/128 | 1551 | 256/2/128 | 1551 | none |
+   | q5_K | 512/3/64 | 1614 | 512/3/64 | 1614 | none |
+   | q6_K | 256/3/64 | 1472 | 256/3/64 | 1472 | none |
+   | q8_0 | 256/2/64 | 1658 | 512/3/64 | 1616 | 2.5% (row not in play: J=128 generic) |
+
+4. **The n=64 shape prefers different cells for some types.** Notably q8_0 at
+   n=64: landed `256/2/64` 969 us vs `512/3/64` 666 us (31% faster). q4_0
+   5.9% faster (`256/2/64` -> `256/2/128` at n=64), q6_K 7.1% faster at n=64
+   (`256/3/64` -> `512/1/128`). Whether a type should carry different rows for
+   small n is an open question; nothing was landed from this sweep.
+5. **Best cells for the types the config table did not sweep before** (k=4096,
+   m=4096, n=512 / m=12288, n=64), valid cells only, all at K_vram 256:
+
+   | type | n=512 best | us | n=64 best | us |
+   |------|------------|----|-----------|----|
+   | q1_0 | 512,1,128 | 1350 | 512,2,128 | 553 |
+   | q2_0 | 512,2,128 | 1387 | 512,2,128 | 574 |
+   | q2_K | 512,1,64 | 2070 | 512,1,64 | 940 |
+   | q3_K | 512,1,128 | 1593 | 512,2,128 | 652 |
+   | q4_1 | 256,2,64 | 1038 | 256,2,128 | 531 |
+   | q5_0 | 512,3,64 | 1447 | 512,3,128 | 585 |
+   | q5_1 | 512,3,64 | 1440 | 512,2,128 | 616 |
+   | iq1_s | 512,3,64 | 1397 | 512,3,128 | 597 |
+   | iq2_xxs | 512,3,128 | 1410 | 512,3,128 | 572 |
+   | iq2_xs | 512,3,64 | 1490 | 512,2,64 | 658 |
+   | iq2_s | 512,3,64 | 1503 | 512,2,64 | 662 |
+   | iq3_xxs | 512,3,64 | 1423 | 512,3,128 | 612 |
+   | iq3_s | 512,3,64 | 1439 | 512,3,128 | 614 |
+   | iq4_nl | 512,2,64 | 1357 | 512,3,128 | 562 |
+   | iq4_xs | 512,2,128 | 1316 | 512,2,128 | 551 |
+   | mxfp4 | 512,2,128 | 1347 | 512,2,128 | 556 |
+
+   These run the generic GCN rows today (`256/2/<I>`-ish); the values above are
+   data only, nothing landed. All of them are `nthreads 512` winners at these
+   shapes, which the upstream generic rows never use.
+
+### Repacked path findings
+
+Grid: TM in {4,8} x TN in {4,8} x BK in {4,8} x occupancy in {2,3} - only
+TM=4, TN=4, BK=4 with occupancy 2 or 3 compiles. Any BK >= 8 or TN >= 8 blows
+the static LDS arrays (`sW[BM][BK+1]`, `sX[16*TN][...]`) past 64 KiB: 12 of 16
+cells are compile failures, recorded in the logs.
+
+1. **MMQ_RP_TM 8 is broken for correctness on every kernel except q4k.** Verified
+   with `MMQ_BENCH_DUMP=1`: with TM=8/BK=4 the dst is correct for rows 0..63 and
+   garbage (finite-huge and NaN) beyond, for q5k/q6k/q3k/q8_0/q5_1 and the nib
+   kernels (q4_0/iq4_nl/iq4_xs/iq3_s); q4k and the bf16 kernel stay correct. With
+   TM=4 every kernel produces clean checksums matching the plain path. The
+   TM=8/OCC=3 change sitting uncommitted in the working tree is therefore not
+   salvageable as-is; it was stashed (`git stash list` stash@{0}, the 5-line
+   repack-gcn.cu WIP) and the committed TM=4 config stays the baseline.
+2. **Occupancy 3 loses to occupancy 2 on the k-quant tile kernels.** q4_K
+   n=512: occ2 1151 us vs occ3 2531 us; q5_K 1100 vs 1616; q6_K 1209 vs 1760;
+   q3_K 1200 vs 1748; q5_1 1126 vs 1596. q8_0 and the nib kernels are flat
+   (VGPR-limited, the launch_bounds min-blocks knob does not change residency).
+3. The committed dense config TM4/TN4/BK4/OCC2 is the best of the four
+   configs that compile. `repack-sweep2.csv` holds the rows; the per-op model
+   level numbers from the earlier `repack-sweep.csv` agree.
+
+Reproduction as before: see the driver scripts; single-cell check with
+`patch` + `make -C build ggml` + `MMQ_BENCH_DUMP=1 GGML_CUDA_DISABLE_GRAPHS=1
+LD_LIBRARY_PATH=build/bin bench/mmq/a.out 8 '' rp`.
+
+## Landed from the full sweep (2026-11-28)
+
+`mmq-config-gcn.cuh`: Q8_0's J = 64 row went `256/2/64` -> `512/3/64`, and the types
+without gfx906 rows gained J = 64 rows for n >= 64 (Q1_0 512/1/128, Q2_0 512/2/128,
+IQ1_S 512/3/64, IQ2_XS/IQ2_S 512/3/64, IQ2_XXS/IQ3_XXS/IQ3_S/IQ4_NL 512/3/128,
+MXFP4 512/2/128). J < 64 stays generic for those types (small-n rows were not
+swept); q2_K/q3_K/q4_1/q5_0/q5_1/iq4_xs and the five already-landed types keep
+their rows (candidate cells flat or a prefill loss).
+
+Op-level rebench (same harness, 20 reps, k=4096 m=4096 n=512 / m=12288 n=64 vs the
+pre-landing run on this card; percentages are speedup, positive = faster):
+
+| type | n=512 | n=64 | speedup n=512 / n=64 |
+|------|-------|------|----------------------|
+| q1_0 | 2264 -> 1328 | 930 -> 539 | +41% / +42% |
+| q2_0 | 2318 -> 1363 | 966 -> 562 | +41% / +42% |
+| iq1_s | 1517 -> 1358 | 621 -> 606 | +11% / +2% |
+| iq2_xxs | 1471 -> 1363 | 594 -> 558 | +7% / +6% |
+| iq2_s | 1648 -> 1523 | 681 -> 672 | +8% / +1% |
+| iq3_s | 1586 -> 1463 | 664 -> 604 | +8% / +9% |
+| q8_0 | (J=128 row, flat) | 969 -> 644 | +34% at n=64 |
+| mxfp4 | 1388 -> 1337 | 566 -> 537 | +4% / +5% |
+| others (not landed) | flat to 2% slower in noise | | |
+
+`test-backend-ops -o MUL_MAT`: 2522/2522 pass. Model level (llama-bench -r 5):
+9B Q4_K pp512 1013.7 +/- 9.9, pp4096 975.3 +/- 1.1 (baseline 999-1013 / 963-969);
+Spark Q8_0 pp512 2088.4 +/- 20.6, pp4096 1794.96 +/- 2.4 (baseline 2077-2091 /
+1737-1800) - the models prefill through the repack path, which did not change.
+Note: run-to-run spread on this card can hit 5% when the card has been under load
+before the run (measured 1972 -> 2079 on identical code today); idle the card
+before comparing numbers.
