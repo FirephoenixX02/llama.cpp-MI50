@@ -2252,7 +2252,6 @@ int ggml_cuda_try_fuse_f32_multi(ggml_backend_cuda_context * cuda_ctx, ggml_cgra
     return 0;
 #endif // defined(GGML_USE_HIP)
 }
-#endif // defined(GGML_USE_HIP)
 
 // F32 GEMMs launched on GCN (gfx906), where rocBLAS on ROCm 7.1 ships no gfx906 Tensile for
 // some shapes and the MMA-based mmf path needs matrix cores gfx906 lacks.
@@ -2933,7 +2932,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
             default: launch(std::integral_constant<int, 16>{}); break;
         }
         CUDA_CHECK(cudaGetLastError());
-        return;
+        return false;
     }
     if (GGML_CUDA_CC_IS_GCN(cc) && src0->type == GGML_TYPE_F32 && ne11 == 1 && ne01 <= 16 && ne00 >= 2048 &&
             ne00 % 4 == 0 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
@@ -2958,7 +2957,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
             std::apply([&](auto... a) { gcn_f32_matvec_rows<0><<<grid, 256, 0, ctx.stream()>>>(a...); }, args);
         }
         CUDA_CHECK(cudaGetLastError());
-        return;
+        return false;
     }
 #endif // defined(GGML_USE_HIP)
 

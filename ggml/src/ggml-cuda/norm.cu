@@ -631,8 +631,8 @@ static void rms_norm_f32_dispatch(
 
     const int n4 = ncols / 4;
 #if defined(GGML_USE_HIP) && defined(GCN)
-    // GCN fast path: 4x float4 vectorized, requires 16B alignment and ncols%4==0
-    if constexpr (!do_multiply && !do_add && !do_scale) {
+    // GCN fast path: 4x float4 vectorized, requires 16B alignment and ncols%4==0 (f32 dst only)
+    if constexpr (!do_multiply && !do_add && !do_scale && std::is_same_v<T, float>) {
         if (vec && ncols < 8192 && nchannels <= UINT16_MAX && nsamples <= UINT16_MAX &&
             stride_row % 4 == 0 && stride_channel % 4 == 0 && stride_sample % 4 == 0) {
             if (ncols < 1024) {
@@ -725,7 +725,8 @@ static void rms_norm_mul_f32_cuda(const ggml_tensor * x_t,
     const uint3 mul_nsamples_packed  = init_fastdiv_values(mul_nsamples);
     const uint3 zero_packed          = make_uint3(0, 0, 0);
 #if defined(GGML_USE_HIP) && defined(GCN)
-    // GCN fused fast path: keep 4x vectorized x, scalar mul/add broadcast
+    // GCN fused fast path: keep 4x vectorized x, scalar mul/add broadcast (f32 dst only)
+    if constexpr (std::is_same_v<T, float>) {
     if ((ncols % 4 == 0) && ncols < 8192 && nchannels <= UINT16_MAX && nsamples <= UINT16_MAX &&
         ggml_cuda_is_aligned(x_t, 16) && ((uintptr_t) dst & 15) == 0 &&
         stride_row % 4 == 0 && stride_channel % 4 == 0 && stride_sample % 4 == 0) {
@@ -770,6 +771,7 @@ static void rms_norm_mul_f32_cuda(const ggml_tensor * x_t,
             }
             return;
         }
+    }
     }
 #endif
 
