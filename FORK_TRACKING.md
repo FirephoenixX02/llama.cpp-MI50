@@ -14,7 +14,7 @@
 | **Base / merge-base** | `616c931e4` - `ggml : add HRX backend (experimental, TinyStories-15M) (#32700)` |
 | **Base date** | 2026-11-30 |
 | **Commits ahead of base** | 118 on `HEAD` (`git rev-list --count 616c931e4..HEAD`) |
-| **Last doc update** | 2026-11-30 (baseline re-measured against `616c931e4`: 9B +27.2% pp512 / +28.7% tg128, 0.8B BF16 +50.2% / +4.9%, Spark 4B Q8_0 +34.9% / +9.3%, see "Benchmark vs upstream master (2026-11-30)"; README carries the same table), 2026-11-30 (rebase onto `616c931e4`, 672 upstream commits; conflict resolutions and the dispatch adaptations in "Rebase 2026-11-30" below; build + op-tests + PPL + bench re-validated), 2026-11-23 (FATTN `kv_rows` in the GCN tile and vector kernels: SWA layers walk only the window list, multi-sequence ubatches get per-slice lists, see "FATTN kv_rows on the GCN kernels"), 2026-11-21 (memory rollback fixes ported from furnace `f654124d8` + `9bdf9fb00`, see "Memory rollback snapshot fixes"; no new generic perf in furnace since 2026-11-01 - tail is QSA sparse-decode streams, server, memory-rollback correctness), 2026-11-09 (HIP fast-math flags: compile/IR/ISA + op-tests 288/288 + same-host A/B, neutral on bench models; GCN F32 GEMM chunk-`ldc` fix; fattn-tile GQA-limit experiment (default reverted to grouped, env variant); chunked GDN prefill (mx iacopPBK PR #2) measured +67% op-level at qwen35 pp4096 and rejected, kept as a doc finding; attention audit refreshed; GDN gate fusion, fused conv step and the q/k norm-pair fusion ported + validated (see "GDN Gate Fusion", "Fused Recurrent Conv Step", "GDN q/k Norm-Pair Fusion"), committed through the norm-pair entry), 2026-11-08 (rebase onto `a691b2345`; MMID tile-spec adaptation + per-chunk HIP graph guard, see "Rebase 2026-11-08" below; all branch SHAs rewritten; + FATTN quantized-KV decode GQA-gap measured on the Pro VII, see "FATTN Decode Attention" below; grouped-VEC candidate built + measured (2-3x worse at every depth) + reverted same day, tree matches `f518082a3`) |
+| **Last doc update** | 2026-11-30 (batched decode 1..12 requests on the 0.8B and the 4B Q8_0 added to the benchmark section), 2026-11-30 (baseline re-measured against `616c931e4`: 9B +27.2% pp512 / +28.7% tg128, 0.8B BF16 +50.2% / +4.9%, Spark 4B Q8_0 +34.9% / +9.3%, see "Benchmark vs upstream master (2026-11-30)"; README carries the same table), 2026-11-30 (rebase onto `616c931e4`, 672 upstream commits; conflict resolutions and the dispatch adaptations in "Rebase 2026-11-30" below; build + op-tests + PPL + bench re-validated), 2026-11-23 (FATTN `kv_rows` in the GCN tile and vector kernels: SWA layers walk only the window list, multi-sequence ubatches get per-slice lists, see "FATTN kv_rows on the GCN kernels"), 2026-11-21 (memory rollback fixes ported from furnace `f654124d8` + `9bdf9fb00`, see "Memory rollback snapshot fixes"; no new generic perf in furnace since 2026-11-01 - tail is QSA sparse-decode streams, server, memory-rollback correctness), 2026-11-09 (HIP fast-math flags: compile/IR/ISA + op-tests 288/288 + same-host A/B, neutral on bench models; GCN F32 GEMM chunk-`ldc` fix; fattn-tile GQA-limit experiment (default reverted to grouped, env variant); chunked GDN prefill (mx iacopPBK PR #2) measured +67% op-level at qwen35 pp4096 and rejected, kept as a doc finding; attention audit refreshed; GDN gate fusion, fused conv step and the q/k norm-pair fusion ported + validated (see "GDN Gate Fusion", "Fused Recurrent Conv Step", "GDN q/k Norm-Pair Fusion"), committed through the norm-pair entry), 2026-11-08 (rebase onto `a691b2345`; MMID tile-spec adaptation + per-chunk HIP graph guard, see "Rebase 2026-11-08" below; all branch SHAs rewritten; + FATTN quantized-KV decode GQA-gap measured on the Pro VII, see "FATTN Decode Attention" below; grouped-VEC candidate built + measured (2-3x worse at every depth) + reverted same day, tree matches `f518082a3`) |
 | **Upstream `origin/master`** | `616c931e4` (2026-11-30) - rebase done, see "Rebase 2026-11-30" below |
 | **Backup** | `backup/mi50-pre-rebase-20261130` at `b47b1cb38` (pre-rebase HEAD), plus `backup/mi50-pre-rebase-20261108` at `270fc1275` and `backup/mi50-pre-rebase-20261018` at `87f850290` |
 | **Donor** | `furnace/gfx906-perf` at `fc353a5ac` (2026-10-04, sixvolts) - 11 single-GPU generic opts ported, GDN/qwen4exp/server/tests-only excluded; round 2 at `4f30c1bda` (2026-11-01) - LDS rows, deterministic top-k, per-type switches, M-RoPE fusion (see below) |
@@ -315,6 +315,44 @@ Pre-rebase reference (2026-11-08 base `a691b2345`, `-ngl 99 -p 512 -n 128 -r 3`)
 for the 9B. The 2026-11-30 numbers above are not directly comparable to it because the default
 flags differ (no `-ngl`, no `-fa`), but the direction and size of the deltas against the base are
 unchanged.
+
+### Batched decode 1..12 requests (2026-11-30, fork only)
+
+`llama-batched-bench -ngl 99 -fa 1 -c 6144 -npp 128 -ntg 128 -npl 1,2,4,8,12`, one Radeon Pro VII,
+ROCm 7.2.4, build `93851f34d` with the defaults (repack on, FATTN auto). S_PP / S_TG are the
+aggregate t/s over the batch, `T` the wall time. No upstream column: the `616c931e4` worktree used
+for the single-stream table was removed before this run.
+
+**Qwen3.5-0.8B BF16**
+
+| B | S_PP t/s | S_TG t/s | S t/s | T s |
+|--:|---------:|---------:|------:|----:|
+| 1 | 2311.76 | 218.18 | 398.73 | 0.642 |
+| 2 | 5471.14 | 363.09 | 680.99 | 0.752 |
+| 4 | 6839.43 | 462.76 | 866.86 | 1.181 |
+| 8 | 6790.27 | 449.60 | 843.36 | 2.428 |
+| 12 | 6700.99 | 607.65 | 1114.26 | 2.757 |
+
+**Spark-X2.6-4B Q8_0**
+
+| B | S_PP t/s | S_TG t/s | S t/s | T s |
+|--:|---------:|---------:|------:|----:|
+| 1 | 1684.83 | 122.37 | 228.18 | 1.122 |
+| 2 | 2068.39 | 205.83 | 374.40 | 1.370 |
+| 4 | 2314.36 | 302.02 | 534.32 | 1.916 |
+| 8 | 2321.44 | 329.71 | 577.40 | 3.547 |
+| 12 | 2148.58 | 308.78 | 539.96 | 5.689 |
+
+- Prefill saturates at B=4 on the 0.8B (~6.8k t/s) and B=8 on the 4B (~2.3k t/s). Decode keeps
+  scaling to 12 slots on the 0.8B (218 -> 608 t/s aggregate, 2.8x); the 4B flattens after B=8
+  (330 -> 309 t/s), where 4.07 GiB of repacked weights plus the 12-slot KV window and activations
+  start to compete for the 16 GiB card.
+- `-c 6144` rounds the per-slot window down by `n_seq_max`: 768 tokens at B=8 but 512 at B=12. Part
+  of the 0.8B B=12 decode gain over B=8 is that shorter window, not only slot count. Use
+  `-c 12288` for a constant 1024-token window across every B.
+- Batched decode routes through the repacked matvecs (`n_tokens/ne11 > 1` paths), the per-slot MoE
+  decode kernels and FATTN with the native tile when the KV is quantized, so these numbers exercise
+  the concurrency work specifically; the single-stream table above does not.
 
 ---
 
