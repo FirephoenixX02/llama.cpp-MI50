@@ -17,6 +17,38 @@
 
 </div>
 
+<!-- fork: MI50 / gfx906 section, keep at the top; upstream text below is unmodified -->
+> **This repository is the MI50 / gfx906 fork of `llama.cpp`** (`FirephoenixX02/llama.cpp-MI50`,
+> branch `gfx906/mi50-optimization`), rebased onto upstream `616c931e4` (2026-11-30). It carries
+> ROCm/HIP changes for AMD Vega20 (Radeon Pro VII, MI50, MI60) only: repacked weight layout for
+> decode, GCN MMQ and F32 GEMM tiles, a native `q8_0`/`q4_0` FATTN tile, and GDN / MoE fusion
+> kernels. Everything else is upstream. The full commit inventory, per-file impact, conflict
+> history and validation notes are in [FORK_TRACKING.md](FORK_TRACKING.md); ISA notes and the
+> register audit are in [MI50_ISA_OPTIMIZATION_NOTES.md](MI50_ISA_OPTIMIZATION_NOTES.md).
+
+### Measurements on an MI50 (gfx906)
+
+`llama-bench -m <model>` with default flags, 5 reps, one Radeon Pro VII, ROCm 7.2.4. The baseline
+is the upstream commit this branch is rebased onto, built with the same script.
+
+| Model | Quant | Test | upstream `616c931e4` | this fork | Delta |
+|-------|-------|------|---------------------:|----------:|------:|
+| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 807.45 +- 6.49 | 1027.48 +- 4.39 | +27.2% |
+| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 74.83 +- 0.12 | 96.30 +- 0.05 | +28.7% |
+| Qwen3.5-0.8B | BF16 | pp512 | 4501.22 +- 113.53 | 6760.73 +- 512.18 | +50.2% |
+| Qwen3.5-0.8B | BF16 | tg128 | 210.46 +- 0.87 | 220.74 +- 1.36 | +4.9% |
+| Spark-X2.6-4B | Q8_0 | pp512 | 1654.70 +- 18.76 | 2231.55 +- 30.44 | +34.9% |
+| Spark-X2.6-4B | Q8_0 | tg128 | 115.01 +- 0.32 | 125.70 +- 0.39 | +9.3% |
+
+Tokens per second; all layers offloaded. On GCN the repacked weight buffers are enabled by default
+(`GGML_CUDA_REPACK=0` opts out), and FATTN uses the native quantized-KV tile when it fits
+(`GGML_CUDA_FATTN_PATH=force_convert` selects the f16 convert path).
+
+Build on gfx906 with `./build-llamacpp-rocm.sh` (ROCm 7.2.4 in `/opt`, `-DGPU_TARGETS=gfx906`);
+[build.md](docs/build.md) covers the other backends.
+
+---
+
 ## Description
 
 The main goal of `llama.cpp` is to enable LLM (and MLLM) inference with minimal setup and state-of-the-art performance on a wide range of hardware - locally and in the cloud.
