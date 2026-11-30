@@ -9,14 +9,14 @@
 |-------|-------|
 | **Fork repo** | `https://github.com/FirephoenixX02/llama.cpp-MI50` |
 | **Upstream** | `https://github.com/ggml-org/llama.cpp` |
-| **Fork branch (published)** | `origin/gfx906/mi50-optimization` at `d2685bff2` (2026-11-05, bf16 repack); `5a2255fcc` / `2aa788490` / `ffc7e39c1` + docs commit not yet pushed |
-| **Local branch** | `gfx906/mi50-optimization` rebased onto `master` = `a691b2345` (2026-11-08), 99 commits ahead, clean |
-| **Base / merge-base** | `a691b2345` - `webgpu : add COUNT_EQUAL support (#31578)` |
-| **Base date** | 2026-11-08 |
-| **Commits ahead of base** | 115 on `HEAD` (`git rev-list --count a691b2345..HEAD`) |
-| **Last doc update** | 2026-11-23 (FATTN `kv_rows` in the GCN tile and vector kernels: SWA layers walk only the window list, multi-sequence ubatches get per-slice lists, see "FATTN kv_rows on the GCN kernels"), 2026-11-21 (memory rollback fixes ported from furnace `f654124d8` + `9bdf9fb00`, see "Memory rollback snapshot fixes"; no new generic perf in furnace since 2026-11-01 - tail is QSA sparse-decode streams, server, memory-rollback correctness), 2026-11-09 (HIP fast-math flags: compile/IR/ISA + op-tests 288/288 + same-host A/B, neutral on bench models; GCN F32 GEMM chunk-`ldc` fix; fattn-tile GQA-limit experiment (default reverted to grouped, env variant); chunked GDN prefill (mx iacopPBK PR #2) measured +67% op-level at qwen35 pp4096 and rejected, kept as a doc finding; attention audit refreshed; GDN gate fusion, fused conv step and the q/k norm-pair fusion ported + validated (see "GDN Gate Fusion", "Fused Recurrent Conv Step", "GDN q/k Norm-Pair Fusion"), committed through the norm-pair entry), 2026-11-08 (rebase onto `a691b2345`; MMID tile-spec adaptation + per-chunk HIP graph guard, see "Rebase 2026-11-08" below; all branch SHAs rewritten; + FATTN quantized-KV decode GQA-gap measured on the Pro VII, see "FATTN Decode Attention" below; grouped-VEC candidate built + measured (2-3x worse at every depth) + reverted same day, tree matches `f518082a3`) |
-| **Upstream `origin/master`** | `a691b2345` (2026-11-08) - rebase done, see "Rebase 2026-11-08" below |
-| **Backup** | `backup/mi50-pre-rebase-20261108` at `270fc1275` (pre-rebase HEAD), plus the older `backup/mi50-pre-rebase-20261018` at `87f850290` |
+| **Fork branch (published)** | `origin/gfx906/mi50-optimization` at the pre-2026-11-08 tip (old base, 790 behind this branch); the rebased branch is local only and needs a force-push |
+| **Local branch** | `gfx906/mi50-optimization` rebased onto `master` = `616c931e4` (2026-11-30), 118 commits ahead, clean |
+| **Base / merge-base** | `616c931e4` - `ggml : add HRX backend (experimental, TinyStories-15M) (#32700)` |
+| **Base date** | 2026-11-30 |
+| **Commits ahead of base** | 118 on `HEAD` (`git rev-list --count 616c931e4..HEAD`) |
+| **Last doc update** | 2026-11-30 (rebase onto `616c931e4`, 672 upstream commits; conflict resolutions and the dispatch adaptations in "Rebase 2026-11-30" below; build + op-tests + PPL + bench re-validated), 2026-11-23 (FATTN `kv_rows` in the GCN tile and vector kernels: SWA layers walk only the window list, multi-sequence ubatches get per-slice lists, see "FATTN kv_rows on the GCN kernels"), 2026-11-21 (memory rollback fixes ported from furnace `f654124d8` + `9bdf9fb00`, see "Memory rollback snapshot fixes"; no new generic perf in furnace since 2026-11-01 - tail is QSA sparse-decode streams, server, memory-rollback correctness), 2026-11-09 (HIP fast-math flags: compile/IR/ISA + op-tests 288/288 + same-host A/B, neutral on bench models; GCN F32 GEMM chunk-`ldc` fix; fattn-tile GQA-limit experiment (default reverted to grouped, env variant); chunked GDN prefill (mx iacopPBK PR #2) measured +67% op-level at qwen35 pp4096 and rejected, kept as a doc finding; attention audit refreshed; GDN gate fusion, fused conv step and the q/k norm-pair fusion ported + validated (see "GDN Gate Fusion", "Fused Recurrent Conv Step", "GDN q/k Norm-Pair Fusion"), committed through the norm-pair entry), 2026-11-08 (rebase onto `a691b2345`; MMID tile-spec adaptation + per-chunk HIP graph guard, see "Rebase 2026-11-08" below; all branch SHAs rewritten; + FATTN quantized-KV decode GQA-gap measured on the Pro VII, see "FATTN Decode Attention" below; grouped-VEC candidate built + measured (2-3x worse at every depth) + reverted same day, tree matches `f518082a3`) |
+| **Upstream `origin/master`** | `616c931e4` (2026-11-30) - rebase done, see "Rebase 2026-11-30" below |
+| **Backup** | `backup/mi50-pre-rebase-20261130` at `b47b1cb38` (pre-rebase HEAD), plus `backup/mi50-pre-rebase-20261108` at `270fc1275` and `backup/mi50-pre-rebase-20261018` at `87f850290` |
 | **Donor** | `furnace/gfx906-perf` at `fc353a5ac` (2026-10-04, sixvolts) - 11 single-GPU generic opts ported, GDN/qwen4exp/server/tests-only excluded; round 2 at `4f30c1bda` (2026-11-01) - LDS rows, deterministic top-k, per-type switches, M-RoPE fusion (see below) |
 
 ### How to refresh this snapshot
@@ -34,7 +34,8 @@ git diff --stat origin/master..origin/gfx906/mi50-optimization
 git diff --shortstat origin/master..origin/gfx906/mi50-optimization
 
 # what upstream did since fork point
-git log --oneline 4364bf723..upstream/master | head -n 50
+git log --oneline 616c931e4..upstream/master | head -n 50
+git rev-list --count 616c931e4..upstream/master   # upstream commits since the base
 
 # if local is behind published
 git log --oneline HEAD..origin/gfx906/mi50-optimization
@@ -60,111 +61,144 @@ Key pillars:
 
 | # | SHA (short) | Date | Title | Category | Upstream? |
 |---|-------------|------|-------|----------|-----------|
-| 1 | `0beb3a854` | 2026-06-09 | `ggml-hip: support k up to 64 in solve_tri, cap GCN at 64x64` | Fix / GCN cap | fork-original |
-| 2 | `562a6764a` | 2026-06-09 | `ggml-hip: DPP-based warp reductions on GCN` | Perf / ISA | fork-original |
-| 3 | `d7fe6c82c` | 2026-06-10 | `ggml-hip: GCN Q4_K weight-repacking buffer type (GGML_CUDA_REPACK=1)` | Core infra | fork-original |
-| 4 | `00cca237f` | 2026-06-10 | `ggml-hip: repacked int8 MMQ tile GEMM for GCN prefill` | Perf / Prefill | fork-original |
-| 5 | `d6b882696` | 2026-06-10 | `ggml-hip: Q5_K/Q6_K/Q8_0 repack + 2D-x-3D broadcast for repacked weights` | Feature | fork-original |
-| 6 | `12cf36601` | 2026-06-10 | `ggml-hip: retune the repacked Q8_0 matvec for small dense shapes` | Tuning | fork-original |
-| 7 | `c2f7fb648` | 2026-06-10 | `ggml-hip: MUL_MAT_ID / 3D expert-stack support for repacked weights` | Feature / MoE | fork-original |
-| 8 | `f80e84a60` | 2026-06-10 | `ggml-hip: half-sub-block work units for the ID-matvec path` | Tuning | fork-original |
-| 9 | `349128ba3` | 2026-06-10 | `ggml-hip: direct in-kernel expert routing -> MoE decode parity; repack default-on for GCN` | Perf / MoE | fork-original |
-| 10 | `5bd62a7c1` | 2026-06-16 | `cuda: add Q3_K to the GCN weight-repack kernels` | Feature | fork-original |
-| 11 | `470fb288c` | 2026-06-17 | `cuda: env-gated per-op GFXPROF profiler` | Debug / Tooling | fork-original |
-| 12 | `b739ac2f7` | 2026-07-11 | `cuda(gfx906): batched repacked matvec for concurrent decode` | Perf / Concurrency | cherry-pick |
-| 13 | `aceb9bdac` | 2026-07-11 | `cuda(gfx906): batched repacked matvec for dense Q5_K` | Perf / Concurrency | cherry-pick |
-| 14 | `7e274ffeb` | 2026-07-11 | `cuda(gfx906): fold per-sequence ssm_out into the batched matvec` | Perf / GDN | cherry-pick |
-| 15 | `a62a93461` | 2026-07-11 | `cuda(gfx906): always set device before async memcpy (#21140/#18313)` | Fix | cherry-pick (upstream #21140) |
-| 16 | `e95f70b60` | 2026-07-11 | `cuda: bound ssm_conv_long_token_f32 staging read to valid columns` | Fix | cherry-pick (upstream bug from #20128) |
-| 17 | `a06580527` | 2026-09-10 | `build: enable GCN repack for MI50 (gfx906) in ROCm build script` | Build | fork-original |
-| 18 | `8ed3854ef` | 2026-09-10 | `ggml/cuda: add Vega20 (gfx906) MMQ tuning for MI50` | Tuning / MMQ | fork-original |
-| 19 | `b143fd169` | 2026-09-10 | `fattn: clamp Vega20 (gfx906) to nstages=1, occupancy=1 for 64KB LDS` | Fix / FATTN | fork-original |
-| 20 | `a1bc8adc6` | 2026-09-10 | `ggml/cuda: port turbo GCN opts - add-id vec4, rope __sincosf, vecdotq fast` | Perf | fork-original turbo port |
-| 21 | `d80593382` | 2026-09-10 | `ggml/cuda: add mi50grad single-GPU GCN opts - RMSNorm vec4, dual 4x, GEMV v8, FA v3` | Perf | fork-original mi50 port |
-| 22 | `05526fce6` | 2026-09-10 | `ggml/cuda: fix mi50 ops DCE and update fork tracking with MoE bench` | Fix / Docs | fork-original |
-| 23 | `671a00b66` (dropped) | 2026-09-10 | `Merge remote-tracking branch 'origin/gfx906/mi50-optimization' into gfx906/mi50-optimization` | Merge | — |
-| 24 | `4cf619f7a` | 2026-09-11 | `docs: update FORK_TRACKING snapshot and file impact for 671a00b66` | Docs | fork-original |
-| 25 | `2817c3c0d` | 2026-09-11 | `ggml/cuda: add GCN vectorized fused RMSNorm+MUL for gfx906` | Perf / Fusion | fork-original |
-| 26 | `4691e0306` | 2026-09-11 | `docs: update FORK_TRACKING for fused RMSNorm+MUL ca6deda1a` | Docs | fork-original |
-| 27 | `0b8b50219` | 2026-09-11 | `ggml/cuda: fix Vega20 Q2_0 MMQ config, graph Global capture, test filter` | Fix / Testing | fork-original |
-| 28 | `88071e8d8` | 2026-09-11 | `docs: sync FORK_TRACKING SHA for Vega fix` | Docs | fork-original |
-| 29 | `4f600e164` | 2026-09-11 | `docs: finalize FORK_TRACKING for Vega fix` | Docs | fork-original |
-| 30 | `2b620d7b9` | 2026-09-13 | `ggml/cuda: GCN native q8_0 FATTN tile, FATTN mask fix, HIP graph kernel guard, MMQ padding` | Perf / Fix / FATTN+MMQ+Graph | port from `milpster/gfx906-llama-cpp` |
-| 31 | `f3d2967a5` (dropped) | 2026-09-28 | `Merge branch 'gfx906/mi50-rebase-test' into gfx906/mi50-optimization` (rebase onto `4364bf723`) | Merge / Rebase | fork-original |
-| 32 | `73d46a563` | 2026-06-16 | `cuda: plain-FMA F32 GEMM for GCN without rocBLAS` | Perf / F32 | port from furnace `d1adf86fb`, sixvolts + Claude Opus 4.8 |
-| 33 | `0a86efc3c` | 2026-09-14 | `cuda: skinny-M F32 GEMM for GCN (M <= 16)` | Perf / F32 | port from furnace `8c8ac0ee6`, sixvolts + Claude Fable 5.1 |
-| 34 | `01228e730` | 2026-09-23 | `cuda: register-blocked F32 GEMM for GCN, replacing the 16x16 tile` | Perf / F32 | port from furnace `674d0d666`, sixvolts + Claude Opus 5.5 |
-| 35 | `daf518ebd` | 2026-09-23 | `cuda: tiled transpose path for dim-0 concat with a transposed src1` | Perf / Concat | port from furnace `19822e03a`, sixvolts + Claude Opus 5.5 |
-| 36 | `ee30334e4` | 2026-09-24 | `cuda: F32 matvec for few long rows on GCN (one workgroup per row)` | Perf / F32 | port from furnace `8d74e9e3c`, sixvolts + Claude Opus 5.5, tests dropped |
-| 37 | `6e5d7565d` | 2026-09-24 | `cuda: re-enable the repacked gate/up/GLU fusion` | Perf / Fusion | port from furnace `bd43d856a`, sixvolts + Claude Opus 5.5 |
-| 38 | `16f036303` | 2026-09-24 | `cuda: fuse the shared-expert gate tail (SIGMOID -> MUL -> ADD)` | Perf / Fusion | port from furnace `efdceeee4`, sixvolts + Claude Opus 5.5, qwen4exp SCALE/SILU parts excluded, tests dropped |
-| 39 | `4498864a3` | 2026-09-24 | `cuda: topk-moe - parallel rank selection for 256/512 experts on HIP` | Perf / MoE (reverted next) | port from furnace `4a8dee414`, sixvolts + Claude Opus 5.5 |
-| 40 | `51d1cf038` | 2026-10-01 | `ggml/cuda: add overlap check to shared-expert gate fusion` | Fix / Fusion guard | manual, subset of furnace `22a1849de` (sixvolts + Claude Opus 5.5), qwen4exp parts excluded |
-| 41 | `5821810bb` | 2026-09-24 | `cuda: topk-moe - drop the rank-selection kernel` | Revert / MoE | port from furnace `a9356d3ed`, sixvolts + Claude Opus 5.5 (rank kernel slower, tests kept) |
-| 42 | `4e78727bc` | 2026-10-01 | `ggml/cuda: allow in-place aliasing in shared-expert fusion` | Fix / Fusion guard | manual, subset of furnace `d8e22b45e` (sixvolts + Claude Opus 5.5), qwen4exp parts excluded |
-| 43 | `9ce1a327f` | 2026-09-24 | `cuda: GCN F32 matvec with one wave per row (router, GDN beta/alpha)` | Perf / F32 | port from furnace `2658517c7`, sixvolts + Claude Opus 5.5, tests dropped |
-| 44 | `a240ea530` | 2026-09-26 | `cuda: F32 row matvec - issue all loads up front for K=2560` | Perf / F32 | port from furnace `c60c156f1`, sixvolts + Claude Opus 5.5 |
-| 45 | `b07b7c25c` | 2026-09-27 | `cuda: get_rows - pack short rows into one block` | Perf / GET_ROWS | port from furnace `596c95b54`, sixvolts + Claude Opus 5.5 |
-| 46 | `b7aaeb655` | 2026-09-27 | `cuda: HIP top-k radix select - parallel bin search` | Perf / TOPK | port from furnace `47e140b4d`, sixvolts + Claude Opus 5.5 |
-| 47 | `fdd1a263b` | 2026-09-27 | `cuda: topk-moe - DPP lane moves in the argmax butterfly on GCN` | Perf / MoE | port from furnace `0a2860296`, sixvolts + Claude Opus 5.5 |
-| 48 | `8994ed0cd` | 2026-10-01 | `ggml/hip: Q5_1 repack for GCN` | Perf / Repack | manual port of furnace `4998a31c5`, sixvolts + Claude Opus 5.5, adapted to LEVER dispatch |
-| 49 | `280425e22` | 2026-10-01 | `ggml/hip: Q5_1 short-row seg matvec` | Perf / Repack | manual port of furnace `91c65edd7`, sixvolts + Claude Opus 5.5 |
-| 50 | `6b9805627` | 2026-10-01 | `ggml/hip: Q8_0 short-row seg and splitk matvec` | Perf / Repack | manual port of furnace `5770fe67b`, sixvolts + Claude Opus 5.5 |
-| 51 | `815b69876` | 2026-10-01 | `ggml/hip: Q8_0 flat K320 and rowu K6144 plus GLU one-row wave` | Perf / Repack | manual port of furnace `09115fed0` + `c0070db50` + `a765d59d8`, sixvolts + Claude Opus 5.5 |
-| 52 | `68b49f038` | 2026-10-01 | `ggml/hip: Q4_K MoE GLU 16-lane decode` | Perf / Repack | manual port of furnace `112246080`, sixvolts + Claude Opus 5.5 |
-| 53 | `769b807b9` | 2026-09-23 | `ggml-hip: fold the Q5_K high bit into int8 at LDS staging in the repacked MMQ` | Perf / MMQ | port from furnace `783fee0db`, sixvolts + Claude Opus 5.5 |
-| 54 | `c59ffc780` | 2026-09-23 | `cuda: repack MMQ MoE - hoist ids gather, parallel tile->expert map, occupancy 4` | Perf / MMQ | port from furnace `6bed0852d`, sixvolts + Claude Opus 5.5 |
-| 55 | `607b018ac` | 2026-09-23 | `cuda: repack MMQ Q8_0 - b128 X/W LDS planes, K-tail skip, coalesced epilogue` | Perf / MMQ | port from furnace `efa372001`, sixvolts + Claude Opus 5.5 |
-| 56 | `7ab57b9a9` | 2026-09-23 | `cuda: repack MMQ Q4_K MoE - 1-wave 64x16 tile, 4x4 per-lane micro-tile` | Perf / MMQ | port from furnace `2d06ccf8e`, sixvolts + Claude Opus 5.5 |
-| 57 | `715b4f06b` | 2026-09-23 | `cuda: repack MMQ Q4_K MoE - drop the GGML_CUDA_REPACK_Q4K_OLD A/B path` | Cleanup / MMQ | port from furnace `243742bf5`, sixvolts + Claude Opus 5.5 |
-| 58 | `599884f37` | 2026-09-23 | `cuda: repack MMQ Q8_0 dense - W register prefetch, occupancy 3` | Perf / MMQ | port from furnace `4d7f65477`, sixvolts + Claude Opus 5.5 |
-| 59 | `7f4503e19` | 2026-09-26 | `cuda: merge dense repacked Q8_0 matvecs that share their activation` | Perf / Batching | port from furnace `782a256af`, sixvolts + Claude Opus 5.5, quantize via local pattern |
-| 60 | `017defa1a` | 2026-09-26 | `cuda: group sibling matvecs independent of the token count` | Perf / Batching | port from furnace `063188a8f`, sixvolts + Claude Opus 5.5 |
-| 61 | `6125bf33a` | 2026-09-26 | `cuda: merge F32 single-column matvecs that share their input` | Perf / Batching | port from furnace `8a1434bd1`, sixvolts + Claude Opus 5.5, launch block only (grouping already in 60) |
-| 62 | `3ac07a4a8` | 2026-10-01 | `ggml/hip: Q8_0 matvec for 2-8 columns` | Perf / Repack | manual port of furnace `5029cad4e`, sixvolts + Claude Opus 5.5, dispatched ahead of LEVERs |
-| 63 | `3a966036f` | 2026-10-01 | `ggml/cuda: repack MUL_MAT_ID route and activation cache` | Perf / Cache | manual port of furnace `45f7f7eba`, sixvolts + Claude Opus 5.5, LEVER-2 loop kept |
-| 64 | `61359c17d` | 2026-09-27 | `cuda: repacked MoE for 2-8 tokens through the per-slot decode kernels` | Perf / Batching | port from furnace `9d82e1845`, sixvolts + Claude Opus 5.5, LEVER-2 loop replaced by single-grid + expansion |
-| 65 | `d3a3b7a52` | 2026-09-27 | `cuda: faster 2-8 token forwards (split-K / short-row Q8_0, MoE GLU, F32)` | Perf / Batching | port from furnace `eadd8281a`, sixvolts + Claude Opus 5.5, GLU adapted to local quantize |
-| 66 | `f8f51d0d0` | 2026-09-27 | `cuda: small-batch paths up to 16 tokens` | Perf / Batching | port from furnace `acf92306c`, sixvolts + Claude Opus 5.5 |
-| 67 | `10d1de8ba` | 2026-10-01 | `ggml/cuda: Q8_0 fused GLU and per-graph activation cache` | Perf / Fusion+Cache | manual port of furnace `8ac1bc756`, sixvolts + Claude Opus 5.5 |
-| 68 | `496ce80d4` | 2026-09-27 | `cuda: fold one-column broadcast slices into the Q8_0 nc matvec; nc load prefetch` | Perf / Repack | port from furnace `9791f13e8`, sixvolts + Claude Opus 5.5, broadcast-fold deferred (LEVER-4 kept) |
-| 69 | `2e9662724` | 2026-09-28 | `cuda: flatten contiguous src1 slices in repacked mul_mat` | Perf / Batching | port from furnace `8bb172726`, sixvolts + Claude Opus 5.5, supersedes LEVER-4 |
-| 70 | `875d429a1` | 2026-09-28 | `cuda: single-token fusions for a few columns` | Perf / Fusion | port from furnace `533d05dca`, sixvolts + Claude Fable 5.1, hc_up kernel excluded (qwen4exp) |
-| 71 | `2b56a7e65` | 2026-10-01 | `docs: update FORK_TRACKING for repack tiling ports with attribution` | Docs | fork-original |
-| 72 | `bf3d8b4aa` | 2026-10-01 | `tests: add SIGMOID_MUL_ADD whole-graph cases for shared-expert fusion` | Testing | fork-original |
-| 73 | `5e601af03` | 2026-10-05 | `cuda: MoE expert weight-once few-token gate/up (dedup)` | Perf / MoE | manual port of furnace `99e97eafc`, sixvolts + Claude Opus 5.5 |
-| 74 | `5e601af03` | 2026-10-05 | `cuda: weight-once 2..16-col dense KQ matvec` | Perf / Repack | manual port of furnace `0934af928`, sixvolts + Claude Opus 5.5, Q5_K/Q6_K <=8 keep LEVER ncols |
-| 75 | `5e601af03` | 2026-10-05 | `cuda: Q6_K int8 expansion at MMQ LDS staging` | Perf / MMQ | manual port of furnace `15d76b19d`, sixvolts + Claude Opus 5.5 |
-| 76 | `5e601af03` | 2026-10-05 | `cuda: residual ADD into RMS_NORM -> MUL (+q8_1) fusion` | Perf / Fusion | manual port of furnace `8a8f44363`, sixvolts + Claude Opus 5.5 |
-| 77 | `5e601af03` | 2026-10-05 | `cuda: split-K for skinny F32 GEMMs` | Perf / F32 | manual port of furnace `c5bc7f986`, sixvolts + Claude Opus 5.5 |
-| 78 | `5e601af03` | 2026-10-05 | `cuda: rank-select top-k for 256/512 experts` | Perf / TOPK | manual port of furnace `bafaf7d73`, sixvolts + Claude Fable 5.1 |
-| 79 | `5e601af03` | 2026-10-05 | `cuda: MoE decode chain (down+reduce, q8 emit, LDS nc, loads-first)` | Perf / MoE | manual port of furnace `69db7bf5d`, sixvolts + Claude Fable 5.1, cur_cgraph added for emit |
-| 80 | `5e601af03` | 2026-10-05 | `cuda: Q4_0/IQ repack, Q3_K relabel, narrow MMQ tiles` | Perf / Repack | manual port of furnace `7f70fff53`, sixvolts + Claude Fable 5.1, tests + test entry points skipped |
-| 81 | `5e601af03` | 2026-10-05 | `cuda: loads-first dense KQ/Q8_0 matvecs + Q4_K GLU` | Perf / Repack | manual port of furnace `b8eb8050f`, sixvolts + Claude Fable 5.1 |
-| 82 | `5e601af03` | 2026-10-05 | `cuda: MMQ 8B-aligned staging + padded LDS rows, expert guards` | Perf / MMQ | manual port of furnace `ae7fdb2d7`, sixvolts + Claude Fable 5.1 |
-| 83 | `5e601af03` | 2026-10-05 | `cuda: KQ thread-packed experts, Q8 dispatch by K, Q8 hoist opt-in` | Perf / Repack | manual port of furnace `7bac8169e`, sixvolts + Claude Fable 5.1, tests skipped |
-| 84 | `d2685bff2` | 2026-11-05 | `ggml/hip: BF16 -> F16 upload conversion repack for GCN` | Perf / Repack | fork-original (resolves the BF16 WIP section below) |
-| 85 | `5a2255fcc` | 2026-11-06 | `cuda: bounds-check the MoE weighted-reduction fused-node walk` | Fix / Graph | port from `mx-llama.cpp ef7246cd9` |
-| 86 | `2aa788490` | 2026-11-06 | `docs: gfx906 ISA optimization notes + build-object register audit tool` | Docs / Tooling | fork-original |
-| 87 | `ffc7e39c1` | 2026-11-06 | `cuda: lds_nc column groups of 4 for NC = 6..8; rms_norm_mul_rope SGPR slim` | Perf / Repack + Rope | fork-original (restructure of the `69db7bf5d` port + notes sec. 12 SGPR slim); validated same day, see below |
-| 88 | this commit | 2026-11-06 | `docs: lds_nc column-group + rope WIP validation results` | Docs | fork-original |
-| 89 | `bfc8153e1` | 2026-11-12 | `cuda: fix MTP garbage from the fused conv step consuming nothing` | Fix / Fusion | fork-original (shared conv-step scan backs both the elision and the fusion decisions) |
-| 90 | `0e592c9fb` | 2026-11-21 | `llama-memory : do not apply the destination's pending rollback to a cell added by seq_cp` | Fix / Memory | port of furnace `f654124d8` (sixvolts); hybrid-idx hunk QSA-only, excluded |
-| 91 | `09dae7007` | 2026-11-21 | `llama-memory : move the rollback snapshots of a cell that find_slot displaces` | Fix / Graph + Memory | port of furnace `9bdf9fb00` (sixvolts), adapted to the refactored `build_rs` (no `s_copy_extra`, plane count from the gather) |
-| 92 | `585b8400a` | 2026-11-23 | `cuda: read K/V through kv_rows in the GCN tile and vector kernels` | Perf / FATTN | fork-original (MMA-only gate; SWA window lists + per-slice lists) |
-| 93 | `this commit` | 2026-11-23 | `docs: update FORK_TRACKING for FATTN kv_rows on GCN` | Docs | fork-original |
+| 1 | `1af019667` | 2026-06-09 | `ggml-hip: support k up to 64 in solve_tri, cap GCN at 64x64` | Fix / GCN cap | fork-original |
+| 2 | `770215b75` | 2026-06-09 | `ggml-hip: DPP-based warp reductions on GCN` | Perf / ISA | fork-original |
+| 3 | `5c9a2f3ca` | 2026-06-10 | `ggml-hip: GCN Q4_K weight-repacking buffer type (GGML_CUDA_REPACK=1)` | Core infra | fork-original |
+| 4 | `5d68d60a1` | 2026-06-10 | `ggml-hip: repacked int8 MMQ tile GEMM for GCN prefill` | Perf / Prefill | fork-original |
+| 5 | `f4194a85a` | 2026-06-10 | `ggml-hip: Q5_K/Q6_K/Q8_0 repack + 2D-x-3D broadcast for repacked weights` | Feature | fork-original |
+| 6 | `30cdfd8b9` | 2026-06-10 | `ggml-hip: retune the repacked Q8_0 matvec for small dense shapes` | Tuning | fork-original |
+| 7 | `40f925606` | 2026-06-10 | `ggml-hip: MUL_MAT_ID / 3D expert-stack support for repacked weights` | Feature / MoE | fork-original |
+| 8 | `60b3a749e` | 2026-06-10 | `ggml-hip: half-sub-block work units for the ID-matvec path` | Tuning | fork-original |
+| 9 | `34aafa996` | 2026-06-10 | `ggml-hip: direct in-kernel expert routing -> MoE decode parity; repack default-on for GCN` | Perf / MoE | fork-original |
+| 10 | `c1492a733` | 2026-06-16 | `cuda: add Q3_K to the GCN weight-repack kernels` | Feature | fork-original |
+| 11 | `69a100b79` | 2026-06-17 | `cuda: env-gated per-op GFXPROF profiler` | Debug / Tooling | fork-original |
+| 12 | `a4518564c` | 2026-07-11 | `cuda(gfx906): batched repacked matvec for concurrent decode` | Perf / Concurrency | cherry-pick |
+| 13 | `7f564984b` | 2026-07-11 | `cuda(gfx906): batched repacked matvec for dense Q5_K` | Perf / Concurrency | cherry-pick |
+| 14 | `b61865f66` | 2026-07-11 | `cuda(gfx906): fold per-sequence ssm_out into the batched matvec` | Perf / GDN | cherry-pick |
+| 15 | `7f7bb4ed6` | 2026-07-11 | `cuda(gfx906): always set device before async memcpy (#21140/#18313)` | Fix | cherry-pick (upstream #21140) |
+| 16 | `c083f7918` | 2026-07-11 | `cuda: bound ssm_conv_long_token_f32 staging read to valid columns` | Fix | cherry-pick (upstream bug from #20128) |
+| 17 | `4e805b794` | 2026-09-10 | `build: enable GCN repack for MI50 (gfx906) in ROCm build script` | Build | fork-original |
+| 18 | `dc274bbbb` | 2026-09-10 | `ggml/cuda: add Vega20 (gfx906) MMQ tuning for MI50` | Tuning / MMQ | fork-original |
+| 19 | `a0388cea8` | 2026-09-10 | `ggml/cuda: port turbo GCN opts - add-id vec4, rope __sincosf, vecdotq fast` | Perf | fork-original turbo port |
+| 20 | `f8ea54f03` | 2026-09-10 | `ggml/cuda: add mi50grad single-GPU GCN opts - RMSNorm vec4, dual 4x, GEMV v8, FA v3` | Perf | fork-original mi50 port |
+| 21 | `db9f18bd0` | 2026-09-10 | `ggml/cuda: fix mi50 ops DCE and update fork tracking with MoE bench` | Fix / Docs | fork-original |
+| 22 | `bc9fe1de9` | 2026-09-10 | `fattn: clamp Vega20 (gfx906) to nstages=1, occupancy=1 for 64KB LDS` | Fix / FATTN | fork-original |
+| 23 | `4ee342f53` | 2026-09-10 | `docs: update FORK_TRACKING snapshot and file impact for 671a00b66` | Docs | fork-original |
+| 24 | `4397e3e09` | 2026-09-11 | `ggml/cuda: add GCN vectorized fused RMSNorm+MUL for gfx906` | Perf / Fusion | fork-original |
+| 25 | `a76b7fe28` | 2026-09-11 | `docs: update FORK_TRACKING for fused RMSNorm+MUL ca6deda1a` | Docs | fork-original |
+| 26 | `ae6f53c55` | 2026-09-11 | `ggml/cuda: fix Vega Q2_0 MMQ gap, graph global capture, test filter` | Fix / Testing | fork-original |
+| 27 | `8ef4f9853` | 2026-09-11 | `docs: sync FORK_TRACKING SHA for Vega fix` | Docs | fork-original |
+| 28 | `d8b2d99c5` | 2026-09-11 | `docs: finalize FORK_TRACKING for Vega fix` | Docs | fork-original |
+| 29 | `72854b694` | 2026-09-13 | `ggml/cuda: GCN native q8_0 FATTN tile, FATTN mask fix, HIP graph kernel guard, MMQ padding` | Perf / Fix / FATTN+MMQ+Graph | port from `milpster/gfx906-llama-cpp` |
+| 30 | `a27e61de1` | 2026-09-13 | `docs: update FORK_TRACKING for GCN native FATTN 9b984f6f8` | Docs | fork-original |
+| 31 | `ac8967b77` | 2026-09-21 | `ggml/cuda: fix preprocessor typo in rebased GCN MMQ dispatch` | Fix / Rebase | fork-original (rebase adaptation) |
+| 32 | `6e80ae796` | 2026-09-21 | `ggml/cuda: fall back to upstream GCN MMQ config for untuned J` | Fix / Rebase | fork-original |
+| 33 | `55f0dfed0` | 2026-06-16 | `cuda: plain-FMA F32 GEMM for GCN without rocBLAS` | Perf / F32 | port from furnace `d1adf86fb`, sixvolts + Claude Opus 4.8 |
+| 34 | `71e088c5b` | 2026-09-14 | `cuda: skinny-M F32 GEMM for GCN (M <= 16)` | Perf / F32 | port from furnace `8c8ac0ee6`, sixvolts + Claude Fable 5.1 |
+| 35 | `d7f714a4b` | 2026-09-23 | `cuda: register-blocked F32 GEMM for GCN, replacing the 16x16 tile` | Perf / F32 | port from furnace `674d0d666`, sixvolts + Claude Opus 5.5 |
+| 36 | `57be80c60` | 2026-09-23 | `cuda: tiled transpose path for dim-0 concat with a transposed src1` | Perf / Concat | port from furnace `19822e03a`, sixvolts + Claude Opus 5.5 |
+| 37 | `f98bec97b` | 2026-09-24 | `cuda: F32 matvec for few long rows on GCN (one workgroup per row)` | Perf / F32 | port from furnace `8d74e9e3c`, sixvolts + Claude Opus 5.5, tests dropped |
+| 38 | `f5aa8e371` | 2026-09-24 | `cuda: re-enable the repacked gate/up/GLU fusion` | Perf / Fusion | port from furnace `bd43d856a`, sixvolts + Claude Opus 5.5 |
+| 39 | `05fcc26e8` | 2026-09-24 | `cuda: fuse the shared-expert gate tail (SIGMOID -> MUL -> ADD)` | Perf / Fusion | port from furnace `efdceeee4`, sixvolts + Claude Opus 5.5, qwen4exp SCALE/SILU parts excluded, tests dropped |
+| 40 | `35f4c8752` | 2026-09-24 | `cuda: topk-moe - parallel rank selection for 256/512 experts on HIP` | Perf / MoE (reverted next) | port from furnace `4a8dee414`, sixvolts + Claude Opus 5.5 |
+| 41 | `cdb887097` | 2026-10-01 | `ggml/cuda: add overlap check to shared-expert gate fusion` | Fix / Fusion guard | manual, subset of furnace `22a1849de` (sixvolts + Claude Opus 5.5), qwen4exp parts excluded |
+| 42 | `92036987f` | 2026-09-24 | `cuda: topk-moe - drop the rank-selection kernel` | Revert / MoE | port from furnace `a9356d3ed`, sixvolts + Claude Opus 5.5 (rank kernel slower, tests kept) |
+| 43 | `8207d93b4` | 2026-10-01 | `ggml/cuda: allow in-place aliasing in shared-expert fusion` | Fix / Fusion guard | manual, subset of furnace `d8e22b45e` (sixvolts + Claude Opus 5.5), qwen4exp parts excluded |
+| 44 | `ac00d9843` | 2026-09-24 | `cuda: GCN F32 matvec with one wave per row (router, GDN beta/alpha)` | Perf / F32 | port from furnace `2658517c7`, sixvolts + Claude Opus 5.5, tests dropped |
+| 45 | `787acef0b` | 2026-09-26 | `cuda: F32 row matvec - issue all loads up front for K=2560` | Perf / F32 | port from furnace `c60c156f1`, sixvolts + Claude Opus 5.5 |
+| 46 | `1e380effb` | 2026-09-27 | `cuda: get_rows - pack short rows into one block` | Perf / GET_ROWS | port from furnace `596c95b54`, sixvolts + Claude Opus 5.5 |
+| 47 | `b05cacc99` | 2026-09-27 | `cuda: HIP top-k radix select - parallel bin search` | Perf / TOPK | port from furnace `47e140b4d`, sixvolts + Claude Opus 5.5 |
+| 48 | `a715df381` | 2026-09-27 | `cuda: topk-moe - DPP lane moves in the argmax butterfly on GCN` | Perf / MoE | port from furnace `0a2860296`, sixvolts + Claude Opus 5.5 |
+| 49 | `7853e3dca` | 2026-10-01 | `docs: update FORK_TRACKING for furnace generic-opt ports with attribution` | Docs | fork-original |
+| 50 | `da4e10856` | 2026-10-01 | `ggml/hip: Q5_1 repack for GCN (manual port of furnace 4998a31c5)` | Perf / Repack | manual port of furnace `4998a31c5` |
+| 51 | `2d2bcd0ff` | 2026-10-01 | `ggml/hip: Q5_1 short-row seg matvec (manual port of furnace 91c65edd7)` | Perf / Repack | manual port of furnace `91c65edd7` |
+| 52 | `f8c825bd8` | 2026-10-01 | `ggml/hip: Q8_0 short-row seg and splitk matvec (manual port of furnace 5770fe67b)` | Perf / Repack | manual port of furnace `5770fe67b` |
+| 53 | `282ba605b` | 2026-10-01 | `ggml/hip: Q8_0 flat K320 and rowu K6144 plus GLU one-row wave (manual port of furnace 09115fed0, c0070db50, a765d59d8)` | Perf / Repack | manual port of furnace `09115fed0` |
+| 54 | `0786a3181` | 2026-10-01 | `ggml/hip: Q4_K MoE GLU 16-lane decode (manual port of furnace 112246080)` | Perf / Repack | manual port of furnace `112246080` |
+| 55 | `84251e4e0` | 2026-09-23 | `ggml-hip: fold the Q5_K high bit into int8 at LDS staging in the repacked MMQ` | Perf / MMQ | port from furnace `783fee0db`, sixvolts + Claude Opus 5.5 |
+| 56 | `bbf88281d` | 2026-09-23 | `cuda: repack MMQ MoE - hoist ids gather, parallel tile->expert map, occupancy 4` | Perf / MMQ | port from furnace `6bed0852d`, sixvolts + Claude Opus 5.5 |
+| 57 | `06389ce3d` | 2026-09-23 | `cuda: repack MMQ Q8_0 - b128 X/W LDS planes, K-tail skip, coalesced epilogue` | Perf / MMQ | port from furnace `efa372001`, sixvolts + Claude Opus 5.5 |
+| 58 | `c118171b7` | 2026-09-23 | `cuda: repack MMQ Q4_K MoE - 1-wave 64x16 tile, 4x4 per-lane micro-tile` | Perf / MMQ | port from furnace `2d06ccf8e`, sixvolts + Claude Opus 5.5 |
+| 59 | `22804d2b7` | 2026-09-23 | `cuda: repack MMQ Q4_K MoE - drop the GGML_CUDA_REPACK_Q4K_OLD A/B path` | Cleanup / MMQ | port from furnace `243742bf5`, sixvolts + Claude Opus 5.5 |
+| 60 | `bb4be95ae` | 2026-09-23 | `cuda: repack MMQ Q8_0 dense - W register prefetch, occupancy 3` | Perf / MMQ | port from furnace `4d7f65477`, sixvolts + Claude Opus 5.5 |
+| 61 | `4d100c801` | 2026-09-26 | `cuda: merge dense repacked Q8_0 matvecs that share their activation` | Perf / Batching | port from furnace `782a256af`, sixvolts + Claude Opus 5.5, quantize via local pattern |
+| 62 | `60b1ed056` | 2026-09-26 | `cuda: group sibling matvecs independent of the token count` | Perf / Batching | port from furnace `063188a8f`, sixvolts + Claude Opus 5.5 |
+| 63 | `7c5de0c6c` | 2026-09-26 | `cuda: merge F32 single-column matvecs that share their input` | Perf / Batching | port from furnace `8a1434bd1`, sixvolts + Claude Opus 5.5, launch block only (grouping already in 60) |
+| 64 | `90a628624` | 2026-10-01 | `ggml/hip: Q8_0 matvec for 2-8 columns (manual port of furnace 5029cad4e)` | Perf / Repack | manual port of furnace `5029cad4e` |
+| 65 | `09cd21f89` | 2026-10-01 | `ggml/cuda: repack MUL_MAT_ID route and activation cache (manual port of furnace 45f7f7eba)` | Perf / Cache | manual port of furnace `45f7f7eba` |
+| 66 | `ff82f934e` | 2026-09-27 | `cuda: repacked MoE for 2-8 tokens through the per-slot decode kernels` | Perf / Batching | port from furnace `9d82e1845`, sixvolts + Claude Opus 5.5, LEVER-2 loop replaced by single-grid + expansion |
+| 67 | `0da198433` | 2026-09-27 | `cuda: faster 2-8 token forwards (split-K / short-row Q8_0, MoE GLU, F32)` | Perf / Batching | port from furnace `eadd8281a`, sixvolts + Claude Opus 5.5, GLU adapted to local quantize |
+| 68 | `d3435685e` | 2026-09-27 | `cuda: small-batch paths up to 16 tokens` | Perf / Batching | port from furnace `acf92306c`, sixvolts + Claude Opus 5.5 |
+| 69 | `acffaccc1` | 2026-10-01 | `ggml/cuda: Q8_0 fused GLU and per-graph activation cache (manual port of furnace 8ac1bc756)` | Perf / Fusion+Cache | manual port of furnace `8ac1bc756` |
+| 70 | `dedcdd469` | 2026-09-27 | `cuda: fold one-column broadcast slices into the Q8_0 nc matvec; nc load prefetch` | Perf / Repack | port from furnace `9791f13e8`, sixvolts + Claude Opus 5.5, broadcast-fold deferred (LEVER-4 kept) |
+| 71 | `0fb6cda9b` | 2026-09-28 | `cuda: flatten contiguous src1 slices in repacked mul_mat; repack check covers 3D src1 and ids views` | Perf / Repack | fork-original |
+| 72 | `e5e7633e9` | 2026-09-28 | `cuda: single-token fusions for a few columns (verify batches, several sequences)` | Perf / Fusion | fork-original |
+| 73 | `2e4db66fc` | 2026-10-01 | `docs: update FORK_TRACKING for repack tiling ports with attribution` | Docs | fork-original |
+| 74 | `644775553` | 2026-10-01 | `tests: add SIGMOID_MUL_ADD whole-graph cases for shared-expert fusion` | Testing | fork-original |
+| 75 | `af15c9d97` | 2026-10-05 | `ggml/cuda: port 11 furnace single-GPU opts (MoE, repack, MMQ, F32, topk)` | Perf / Repack | fork-original |
+| 76 | `3e0662d92` | 2026-10-05 | `docs: update FORK_TRACKING for 11 furnace single-GPU ports` | Docs | fork-original |
+| 77 | `f2e9ac940` | 2026-10-05 | `llama-batch: skip recurrent pos scan when batch pos is given` | fork-original | fork-original |
+| 78 | `7d1cdb5aa` | 2026-10-05 | `ggml/cuda: native q8_0-K/q4_0-V FATTN tile on GCN` | Perf / FATTN | fork-original |
+| 79 | `59362811c` | 2026-10-05 | `docs: update FORK_TRACKING for milpster gfx906 ports` | Docs | fork-original |
+| 80 | `2c408e074` | 2026-10-18 | `ggml/cuda: fix GCN supports_op gate forcing FILL/TRI/DIAG onto CPU` | Fix | fork-original |
+| 81 | `1b76ff0fd` | 2026-10-18 | `docs: update FORK_TRACKING for GCN supports_op gate fix` | Docs | fork-original |
+| 82 | `21822c61c` | 2026-10-19 | `ggml/cuda: fix GCN repack buffer type iface for the new upstream hooks` | Fix / Rebase | fork-original (rebase adaptation) |
+| 83 | `d4f7f08ba` | 2026-10-19 | `docs: update FORK_TRACKING for the rebase onto upstream master 7951f601e` | Docs | fork-original (rebase adaptation) |
+| 84 | `474d39201` | 2026-10-19 | `ggml/cuda: make hipblas the default for F32 GEMM on gfx906` | Perf / F32 | fork-original |
+| 85 | `ee6dc6aa8` | 2026-10-19 | `docs: add master-vs-fork benchmark and the F32 GEMM default flip` | Docs | fork-original |
+| 86 | `7371e6f89` | 2026-11-05 | `cuda: quantize all activation columns in ggml_cuda_mul_mat_repacked_multi` | Perf / Repack | fork-original |
+| 87 | `148615a93` | 2026-11-05 | `cuda: Q8_0 repack matvec with the activation in LDS for 2..4 columns` | Perf / Repack | fork-original |
+| 88 | `f59f9196f` | 2026-11-05 | `ggml/cuda: RMS_NORM+MUL+ROPE fusion for M-RoPE / IMRoPE` | Perf / Rope | fork-original |
+| 89 | `a16d96d78` | 2026-11-05 | `ggml/hip: per-type K-quant repack switches` | Perf / Repack | fork-original |
+| 90 | `13713d8c8` | 2026-11-05 | `docs: update FORK_TRACKING for the furnace round-2 ports` | Docs | fork-original |
+| 91 | `a21da7bf8` | 2026-11-05 | `ggml/hip: turn Q8_0 and Q5_1 repack on by default` | Perf / Repack | fork-original |
+| 92 | `e28615bf8` | 2026-11-05 | `docs: Qwen round-2 bench numbers, Q8_0/Q5_1 default-on flags and validation` | Docs | fork-original |
+| 93 | `25fe688be` | 2026-11-05 | `ggml/hip: BF16 -> F16 upload conversion repack for GCN` | Perf / Repack | fork-original (resolves the BF16 WIP section below) |
+| 94 | `c4b8e46ad` | 2026-11-06 | `cuda: bounds-check the MoE weighted-reduction fused-node walk` | Fix / Graph | port from `mx-llama.cpp ef7246cd9` |
+| 95 | `0268455fb` | 2026-11-06 | `docs: gfx906 ISA optimization notes + build-object register audit tool` | Docs / Tooling | fork-original |
+| 96 | `04252b3ff` | 2026-11-06 | `cuda: lds_nc column groups of 4 for NC = 6..8; rms_norm_mul_rope SGPR slim` | Perf / Repack + Rope | fork-original (restructure of the `69db7bf5d` port + notes sec. 12 SGPR slim); validated same day, see below |
+| 97 | `f60fc75d5` | 2026-11-06 | `docs: lds_nc column-group + rope SGPR slim validation results` | Docs | fork-original |
+| 98 | `665b1107b` | 2026-11-06 | `docs: trim fork-tracking - compress early rounds, dedup donor tables` | Docs | fork-original |
+| 99 | `7d6097bb3` | 2026-11-08 | `ggml/cuda: adapt GCN repack and HIP graph guard to the chunked graph API` | Perf / Repack | fork-original |
+| 100 | `ae528da62` | 2026-11-08 | `docs: update FORK_TRACKING for the rebase onto a691b2345` | Docs | fork-original (rebase adaptation) |
+| 101 | `15d0390ed` | 2026-11-09 | `ggml/cuda: drop the unused fattn-mma gfx906 config clamp` | Perf / FATTN | fork-original |
+| 102 | `1f38ed47a` | 2026-11-09 | `ggml-hip: enable fast math like CUDA's -use_fast_math` | Perf / HIP | fork-original |
+| 103 | `47564033d` | 2026-11-09 | `cuda: write GCN F32 GEMM chunks at the destination row stride` | Perf / F32 | fork-original |
+| 104 | `2add8565d` | 2026-11-09 | `cuda: add GGML_CUDA_FATTN_TILE_GQA fattn-tile ungrouping A/B on gfx906` | Perf / FATTN | fork-original |
+| 105 | `4f971546f` | 2026-11-09 | `docs: update FORK_TRACKING for HIP fast math, F32 ldc fix and the tile GQA A/B` | Docs | fork-original |
+| 106 | `1cada8b8c` | 2026-11-09 | `cuda: fuse the GDN gate ADD -> UNARY -> MUL and the beta SIGMOID` | Perf / GDN | fork-original |
+| 107 | `8d4f5d2cd` | 2026-11-09 | `cuda: fused recurrent conv step for decode and verify` | Perf / GDN | fork-original |
+| 108 | `5cfc6a62c` | 2026-11-09 | `cuda: one launch for the GDN q and k l2 norms` | Perf / GDN | fork-original |
+| 109 | `2f0e2f090` | 2026-11-12 | `cuda: fix MTP garbage from the fused conv step consuming nothing` | Fix / Fusion | fork-original (shared conv-step scan backs both the elision and the fusion decisions) |
+| 110 | `faa489a0e` | 2026-11-21 | `llama-memory : do not apply the destination's pending rollback to a cell added by seq_cp` | Fix / Memory | port of furnace `f654124d8` (sixvolts); hybrid-idx hunk QSA-only, excluded |
+| 111 | `8e4dd251e` | 2026-11-21 | `llama-memory : move the rollback snapshots of a cell that find_slot displaces` | Fix / Graph + Memory | port of furnace `9bdf9fb00` (sixvolts), adapted to the refactored `build_rs` (no `s_copy_extra`, plane count from the gather) |
+| 112 | `ad554764f` | 2026-11-21 | `docs: update FORK_TRACKING for the memory rollback snapshot fixes` | Docs | fork-original |
+| 113 | `5434324a5` | 2026-11-23 | `cuda: read K/V through kv_rows in the GCN tile and vector kernels` | Perf / FATTN | fork-original (MMA-only gate; SWA window lists + per-slice lists) |
+| 114 | `fe07384c3` | 2026-11-23 | `docs: update FORK_TRACKING for FATTN kv_rows on GCN` | Docs | fork-original |
+| 115 | `2d52d59c8` | 2026-11-27 | `hip : remove -fgpu-flush-denormals-to-zero, causes memory scheduling issue on MMQ MXFP4` | Perf / MMQ | fork-original |
+| 116 | `03f28111c` | 2026-11-27 | `ggml/cuda: bench-swept gfx906 MMQ tile config, one GCN config table` | Perf / MMQ | fork-original |
+| 117 | `93851f34d` | 2026-11-29 | `ggml/cuda: resweep gfx906 MMQ J=64 rows over all quant types` | Perf / MMQ | fork-original |
+| 118 | `5d8d1f17e` | 2026-11-30 | `ggml/cuda: fix the rebase onto 616c931e4` | Fix / Rebase | fork-original (rebase adaptation) |
 
-> `git log --reverse --oneline origin/master..HEAD` reproduces this order. Furnace ports keep original `Author: sixvolts <rigel@sixvolts.org>` and `Co-Authored-By: Claude` trailers via cherry-pick; manual guards (`51d1cf038`, `4e78727bc`) credit the furnace source commit in the body.
+> `git log --reverse --oneline origin/master..HEAD` reproduces this order (regenerated 2026-11-30: all SHAs
+> were rewritten by the rebase onto `616c931e4`). Furnace ports keep original `Author: sixvolts <rigel@sixvolts.org>` and `Co-Authored-By: Claude` trailers via cherry-pick; manual guards (`51d1cf038`, `4e78727bc`) credit the furnace source commit in the body.
 >
 > Filter applied (donor `furnace/gfx906-perf` at `fc353a5ac`, range `905021dba..7bac8169e`): A: multigpu excluded (none new in range). B: non-opt excluded (`300fdfe3b` server `/props` config, `746887a5c` tests-only bench shapes, `47f6e5b8a` server `_exit`). C: GDN/qwen4exp arch excluded (`058d97848` GDN gather elision fix, `50798f69b` GDN gate/softplus/beta fusion, `a2207dd89` GDN q/k norm pairs, `3a30ac2c2` recurrent conv-step fusion; 2026-11-08 update: the "no GDN fusion base" reason is wrong at base `a691b2345` - the fused `GATED_DELTA_NET` op is default-on there and profiles at 3.3-4.4% GPU time on qwen35, see "GDN and attention shares" below; these micro-fusions remain excluded on share grounds, not on base grounds). D: only `sixvolts` + `Claude` commits ported. Earlier filter (donor at `905021dba`): multigpu (`TurboPrefill`, `NO_PEER_COPY`, layer-split), README/tests-only/server/MTP/`llama` scheduler staging, `QSA`/sparse/`hc`/`dsv4` arch, `cohere2` handler, build switches, `solve_tri` scope, bounce fix; redundant skipped (`b3c18e502`, `2ffa92b3c`). Prior repack-tiling deferrals resolved via manual LEVER-adapted ports. qwen4exp arch still deferred per request.
 
 ---
 
-## File-level Impact (vs `a691b2345`)
+## File-level Impact (vs `616c931e4`)
 
-Raw: 34 files, 11704 insertions(+), 200 deletions(-) vs `origin/master` (2026-11-08; full
+Raw: 50 files, 18943 insertions(+), 204 deletions(-) vs `origin/master` (2026-11-30; full
 per-file listing via `git diff --stat origin/master..HEAD`). The 11 furnace ports that were
-uncommitted on 2026-10-05 are a single commit (`5e601af03` in the pre-rebase history).
+uncommitted on 2026-10-05 are a single commit in the pre-rebase history.
+
+The 2026-11-30 rebase moved fork code between translation units, because upstream split
+`ggml-cuda.cu`: `fusion.cu` now carries the fork fusion hooks (+238), `graph.cuh` the per-chunk
+HIP graph guard (+10), `mmq-config-gcn.cuh` the bench-swept gfx906 rows (+112, `mmq-config-vega.cuh`
+is gone), `fattn-tile.cuh` +503/-36 and `norm.cu` +410 (native q8_0/q4_0 tile, kv_rows gather,
+norm-pair and conv-step kernels). `tests/test-backend-ops.cpp` +87 carries the kv_rows, M-RoPE and
+SIGMOID_MUL_ADD cases.
 
 Since 2026-11-05: the BF16 repack WIP landed as `d2685bff2` (`repack-gcn.cu` 6383 -> 6596,
 `ggml-cuda.cu` relabel + guard), the MoE weighted-reduction guard is `5a2255fcc`
@@ -177,40 +211,55 @@ lines, i32 strides + plain mul-modulo).
 
 | File | Lines | Role in fork |
 |------|-------|--------------|
-| `ggml/src/ggml-cuda/repack-gcn.cu` | +6610 (new) | Entire repacked matvec/MMQ + MoE + broadcast machinery + Q5_1/Q4_0/IQ repack + BF16-as-f16 upload; `lds_nc` column groups of 4 for NC 6..8 (`ffc7e39c1`). ~90% of fork delta. |
+| `ggml/src/ggml-cuda/repack-gcn.cu` | +6647 (new) | Entire repacked matvec/MMQ + MoE + broadcast machinery + Q5_1/Q4_0/IQ repack + BF16-as-f16 upload; `lds_nc` column groups of 4 for NC 6..8 (`ffc7e39c1`). ~90% of fork delta. |
 | `ggml/src/ggml-cuda/repack-gcn.cuh` | +85 (new) | Public API for repack buffer type and `ggml_cuda_mul_mat_*_repacked`. |
 | `ggml/src/ggml-cuda/mmq-config-gcn.cuh` | upstream +62 | Upstream GCN rows (occupancy 2, per-J `I`), plus a gfx906 block with bench-swept rows per type (`Q4_0 256/2/64`, `Q8_0 256/2/64`, `Q4_K 256/2/128`, `Q5_K 512/3/64`, `Q6_K 256/3/64`). Replaces `mmq-config-vega.cuh`, whose `256/1/128` rows were an unbenchmarked RDNA2 port. |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | +1177 | Repack buft hook + `mi50_force_link` + `FATTN`/`MMQ`/`REPACK` dispatch; `GFXPROF`, `set_device` fix (#21140), `Global` graph capture, HIP `kernel_funcs` graph guard (`2b620d7b9`); furnace ports: plain-FMA/skinny/register-blocked F32 GEMM, F32 row matvecs + multi-nc, transpose dispatch, shared-expert fusion + guards, GLU re-enable; MoE weighted-reduction walk bounds + zero-token alloc deps (`5a2255fcc`, ported from mx-llama.cpp); bf16 -> f16 relabel (`d2685bff2`). |
-| `ggml/src/ggml-cuda/common.cuh` | +143/-1 | DPP warp reductions (`GCN` only), `V_DOT2` gating, `MATRIX_ROW_PADDING`, `CC_GCN`/`VEGA20`, `W64`, `cuda_graph` `kernel_funcs` + `unstable_disabled` (`2b620d7b9`). |
-| `ggml/src/ggml-cuda/norm.cu` | +164 | `GCN` `RMSNorm` `float4` 4× `vec` (`tid*4`), `block_reduce` DPP, `rsqrtf` — `elementwise_v2.hip:62` port + `rms_norm_f32_gfx906_fused<256/1024>` `fused RMSNorm+MUL(+ADD)` `1` launch vs `2` (`2817c3c0d`). |
+| `ggml/src/ggml-cuda/common.cuh` | +124 | `GCN` DPP lane-transfer helpers + `warp_reduce_max` (the sum path is upstream `#32215` now), `V_DOT2` gating, `MATRIX_ROW_PADDING`, `CC_GCN`/`VEGA20`, `W64`, repack route/xq cache structs. The graph structs moved to `graph.cuh`. |
+| `ggml/src/ggml-cuda/norm.cu` | +410 | `GCN` `RMSNorm` `float4` 4× `vec` (`tid*4`), `block_reduce` DPP, `rsqrtf` — `elementwise_v2.hip:62` port + `rms_norm_f32_gfx906_fused<256/1024>` `fused RMSNorm+MUL(+ADD)` `1` launch vs `2` (`2817c3c0d`). |
 | `ggml/src/ggml-cuda/add-id.cu` | +106/-11 | Turbo `float4` `vec4` + `contiguous` fast paths for `MoE` `ADD_ID` (`ne0%4` aligned). |
-| `ggml/src/ggml-cuda/rope.cu` | +90/-39 | `GCN` `__sincosf`+`__logf` in `rope_yarn`; round-2 `RMS_NORM_MUL_ROPE` M-RoPE fusion (`963dc1514` port, `ed4f655a6`); kernel SGPR slim - i32 strides + plain mul-modulo (`ffc7e39c1`), tg128 +0.9% on 0.8B BF16, validated 2026-11-06 |
+| `ggml/src/ggml-cuda/rope.cu` | +53/-27 | `GCN` `__sincosf`+`__logf` in `rope_yarn`; f32 rounding before the f16 store in the fused norm+rope kernel (`rope_store_cast`); kernel SGPR slim - i32 strides + plain mul-modulo (`ffc7e39c1`). The M-RoPE path is upstream's since 2026-11-30. |
 | `ggml/src/ggml-cuda/vecdotq.cuh` | +59 | `GCN` `memcpy` `b1/b2_fast`, `v_perm` `MXFP4` `8-entry`, `GGML_GCN_VEC_DOT_MXFP4` `Q8_0` fast. |
-| `ggml/src/ggml-cuda/mmq.cuh` | +19/-2 | Vega `MMQ` `GCN`/`__gfx906__` dispatch; `J_max` fallback padding (`2b620d7b9`). |
+| `ggml/src/ggml-cuda/mmq.cuh` | +6/-4 | Vega `MMQ` `GCN`/`__gfx906__` dispatch into `mmq-config-gcn.cuh` (the `J_max`/`+128` overread padding is upstream's exact `J_best-1` pad since 2026-11-30). |
 | `ggml/src/ggml-cuda/fattn-mma-f16.cuh` | dropped 2026-11-08 | The `GCN` MMA clamp (+17/-1, commit 19) removed: no MMA dispatch site was ever reachable on gfx906 at any fork base (see FATTN Decode Attention); provenance was a defensive import of vLLM-gfx906 Triton tuning, never an upstream or measured llama.cpp behavior. File is byte-identical to `origin/master` now |
 | `ggml/src/ggml-cuda/fattn-common.cuh` | +93 | `GGML_USE_HIP` `FATTN` auto native decision (`GGML_CUDA_FATTN_PATH`) + per-device `free_mem` probe (`2b620d7b9`). |
-| `ggml/src/ggml-cuda/fattn-tile.cuh` | +330/-2 | GCN native `q8_0` `half2/float` loaders, SW-pipelined `KQ` prefetch, 16-wide narrow tile + occupancy-tuned 256 config (`2b620d7b9`). |
-| `ggml/src/ggml-cuda/fattn-vec.cuh` | +6/-1 | Mask stride `nb31/2` fix for sequence-split `ne11` slice vs full mask rows (`2b620d7b9`). |
-| `ggml/src/ggml-cuda/fattn.cu` | +63 | GCN native `q8_0`/`f16+q8_0` predicates + alloc skip + `VEC` vs `TILE` routing for quantized KV (`2b620d7b9`). |
+| `ggml/src/ggml-cuda/fattn-tile.cuh` | +503/-36 | GCN native `q8_0`/`q4_0` `half2`/`float` loaders (f16 mul, gather through the kv_rows list), SW-pipelined `KQ` prefetch, narrow tile cascade + occupancy-tuned 256 config, `GGML_CUDA_FATTN_TILE_GQA` A/B. Re-expressed on upstream's `flash_attn_load_tile` since 2026-11-30. |
+| `ggml/src/ggml-cuda/fattn-vec.cuh` | +8/-3 | Mask stride `nb31/2` fix for sequence-split `ne11` slice vs full mask rows; `use_kv_rows` kernel variant selected for the fork's GCN kv_rows routing. |
+| `ggml/src/ggml-cuda/fattn.cu` | +98/-4 | GCN native `q8_0`/`f16+q8_0`/`q8_0+q4_0` predicates + alloc skip + `VEC` vs `TILE` routing for quantized KV; GCN falls through to the regular heuristic for kv_rows; `use_gqa_opt` derives the KV length from the list. |
 | `ggml/src/ggml-cuda/solve_tri.cu` | +62/-47 | `MAX_K_FAST` 64 + `GCN` cap `64x64`. Cold path since base `a691b2345` - the fused `GATED_DELTA_NET` op covers qwen35 prefill and decode (`delta-net-base.cpp` fused defaults + `llama-context.cpp:348-350`) |
-| `ggml/src/ggml-cuda/ssm-conv.cu` | +9/-1 | Bound `ssm_conv_long_token_f32` OOB fix. |
+| `ggml/src/ggml-cuda/ssm-conv.cu` | +373/-1 | Fused recurrent conv step (GET_ROWS -> CONCAT -> tail CPYs (+ SSM_CONV -> SILU), one launch) + the shared `conv_step_scan` behind the elision and the fusion decision; bound `ssm_conv_long_token_f32` OOB fix. |
 | `ggml/src/ggml-cuda/concat.cu` | +78 | Tiled `dim-0` transpose path from furnace `19822e03a` (sixvolts + Claude Opus 5.5). |
 | `ggml/src/ggml-cuda/getrows.cu` | +49 | Short-row packing from furnace `596c95b54` (sixvolts + Claude Opus 5.5). |
-| `ggml/src/ggml-cuda/top-k.cu` | +171 net | Radix-select bin search from furnace `47e140b4d` (sixvolts + Claude Opus 5.5); round-2 deterministic column-order radix top-k (`01a6f0ce6`). |
-| `ggml/src/ggml-cuda/topk-moe.cu` | +44/-12 net | DPP argmax moves from furnace `0a2860296` (sixvolts + Claude Opus 5.5); rank kernel added then dropped (`4a8dee414`/`a9356d3ed`). |
+| `ggml/src/ggml-cuda/top-k.cu` | +33/-13 | Radix-select bin search from furnace `47e140b4d` (sixvolts + Claude Opus 5.5) + the partial-sum histogram unroll. The deterministic column-order gather was dropped on 2026-11-30: upstream `#31084` does the same. |
+| `ggml/src/ggml-cuda/topk-moe.cu` | +203/-12 | Parallel rank selection for 256/512 experts + DPP argmax moves from furnace (`0a2860296`), adapted to the physical warp size (`topk_moe_argmax_reduce<32|64>`). |
 | `ggml/src/ggml-cuda/unary.cu` / `unary.cuh` | +21/+4 | `sigmoid_mul_add` kernel for shared-expert fusion from furnace `efdceeee4` (sixvolts + Claude Opus 5.5). |
-| `ggml/src/ggml-cuda/mmq.cu` | +13 | NVFP4 `y_scale` + `ids_dst` `+J_max` / `+128` padding for `J`-wide overread (`2b620d7b9`). |
+| `ggml/src/ggml-cuda/fusion.cu` | +231/-7 | The fork fusion hooks, moved here when upstream split them out of `ggml-cuda.cu` (`#33087`): repacked gate/up/GLU (incl. the re-enable), shared-expert gate tail, residual ADD -> RMS_NORM -> MUL, MoE down-projection + weighted reduction, GDN gate ADD -> UNARY -> MUL + beta SIGMOID, conv step, fused GDN q/k norm pair, Q8_0/F32 multi-matvec. |
+| `ggml/src/ggml-cuda/fusion.cuh` | +3 | Declaration of `ggml_cuda_try_fuse_f32_multi` (the F32 multi-matvec entry point lives in `ggml-cuda.cu`, a `__global__` cannot cross translation units). |
+| `ggml/src/ggml-cuda/graph.cuh` | +9/-1 | `cuda_graph` `kernel_funcs` per chunk + `unstable_disabled` (HIP kernel-set guard), merged with upstream's cluster check. |
+| `ggml/src/ggml-cuda/norm.cuh` | +9 | `add_rms_norm_fused` and `rms_norm_scale2` declarations for the fusion hooks. |
+| `ggml/src/ggml-cuda/ssm-conv.cuh` | +11 | Fused conv step / gather elision / `is_view_or_noop` export declarations. |
+| `ggml/src/ggml-cuda/gfx906-mi50-opts.cuh` | +233 (new) | MI50 single-GPU GCN opts: RMSNorm vec4, dual 4x, GEMV v8, FA v3. |
+| `ggml/src/ggml-hip/CMakeLists.txt` | +10 | GCN repack build switches. |
+| `bench/mmq/*` | +5786 (new) | Static residency + timing sweep drivers and their results (`RESULTS.md`), the source of the gfx906 MMQ rows. |
+| `ggml/src/ggml-cuda/mmq.cu` | +6/-4 | NVFP4 `y_scale` + `ids_dst` `+J_max` / `+128` padding for `J`-wide overread (`2b620d7b9`). |
 | `build-llamacpp-rocm.sh` | +25 (new) | ROCm 7.2.4 `HIPCXX` `GFX906` isolation (the inert `-D REPACK` lines dropped in `961362c5c`). |
-| `MI50_ISA_OPTIMIZATION_NOTES.md` | +438 (new) | gfx906 ISA digest: verified hardware config, hazard tables, dot/packed ops, applied register/LDS fixes and audit backlog (sections 0-12). |
+| `MI50_ISA_OPTIMIZATION_NOTES.md` | +490 (new) | gfx906 ISA digest: verified hardware config, hazard tables, dot/packed ops, applied register/LDS fixes and audit backlog (sections 0-12). |
 | `amdgcn-audit.py` | +191 (new) | Per-kernel VGPR/SGPR/LDS audit from HIP code-object metadata in the build objects (no ROCm tooling or GPU needed). |
-| `FORK_TRACKING.md` | +774 (new) | This doc. |
+| `FORK_TRACKING.md` | +1122 (new) | This doc. |
 | `.gitignore` | +10 | `results.*` `rocprof` traces + `build-llamacpp-rocm.sh`. |
 | `src/llama-model.cpp` | +6/-4 | `make_gpu_buft_list` `extra_bufts` precedence + 2D→3D broadcast. |
-| `tests/test-backend-ops.cpp` | +59 | Substring `matches_filter` plus furnace `512`-expert topk cases (`4a8dee414`); per-commit kernel tests dropped to keep diff small. |
+| `src/llama-batch.cpp` | +8/-3 | Skip the recurrent position scan when the batch positions are given. |
+| `src/llama-graph.cpp` / `.h` | +4/-10 | Recurrent-state input: the fork's `s_copy` plane carrying was reverted on 2026-11-30, upstream keeps the rollback snapshots in the state rows. |
+| `src/llama-memory-recurrent.cpp` / `.h` | +7 | Rollback-snapshot fixes (`seq_cp` pending rollback, `find_slot` cell move), reduced to upstream's layout. |
+| `tests/test-backend-ops.cpp` | +81/-6 | Substring `matches_filter`, furnace `512`-expert topk cases (`4a8dee414`), `SIGMOID_MUL_ADD` whole-graph cases, `kv_rows` FA cases (74: shuffled per-slice lists, padding, ALiBi) and the M-RoPE/IMRoPE `rope_dims` cases. Per-commit kernel tests dropped to keep diff small. |
 
 ---
 
 ## Detailed Change Log
+
+> The SHAs in this section are historical: they name the commits as they were when each section was
+> written and were rewritten by the 2026-10-19, 2026-11-08 and 2026-11-30 rebases. Use the commit
+> inventory above (or `git log --reverse --oneline 616c931e4..HEAD`) for current SHAs.
 
 The 2026-06..09 rounds compressed to one row each; the commit bodies (`git show <sha>`) keep the
 full why/change/files text. Rounds from 2026-09-13 on have their own sections below (FATTN, furnace
@@ -341,12 +390,82 @@ Validation (1x MI50 gfx906, ROCm 7.2.4, `build-llamacpp-rocm.sh` clean):
 
 ---
 
+## Rebase 2026-11-30 (onto upstream master `616c931e4`)
+
+Rebased the 118-commit stack from `a691b2345` onto `616c931e4` (672 upstream commits). All branch
+SHAs were rewritten; `git log --reverse --oneline 616c931e4..HEAD` is authoritative. Backup of the
+pre-rebase tip: `backup/mi50-pre-rebase-20261130` at `b47b1cb38`.
+
+Conflict rule, unchanged from the earlier rebases: keep the upstream side where upstream superseded
+the fork, re-express fork-only work on the new APIs.
+
+Conflicts, by fork commit:
+
+| Fork commit | Conflict | Resolution |
+|---|---|---|
+| `e9fcb8eb5` DPP warp reductions | `common.cuh` | upstream `#32215` landed the same sum path: kept only `warp_reduce_max`, dropped the int/float/float2 sum helpers. The mask changed to `ggml_cuda_thread_mask_t` (`#31617`), so the max exchange uses `ggml_cuda_shfl_xor` |
+| `ab72b15aa` repack buft | `ggml-cuda.cu` | `ggml_cuda_mul_mat` returns `bool` since the scale-fold change: the repacked dispatch returns `false`. The three fusion guards moved to `fusion.cu` (`#33087`) |
+| `d0d7b7d94` MoE repack | `ggml-cuda.cu` | same `bool` adaptation; the `supports_op` 2D/3D gate merged |
+| `e5dc2d4c1` in-kernel routing | `ggml-cuda.cu` | the fused-GLU hook moved into `fusion.cu::ggml_cuda_try_fuse`; the stale copy of the old fusion body dropped |
+| `8d1ae719a` GFXPROF | `ggml-cuda.cu` | block kept at its new place, stale fusion body dropped |
+| `81c632101` turbo GCN opts | `add-id.cu` | the vec4/contiguous kernels stride over `ne2` (upstream caps `gridDim.y` at 65535) |
+| `68f3a4488` GCN FATTN tile | `common.cuh`, `graph.cuh`, `ggml-cuda.cu`, `fattn-tile/vec.cuh`, `mmq.cu` | structs moved to `graph.cuh` (`#17701e48d`): the per-chunk `kernel_funcs` and `unstable_disabled` re-homed, merged with upstream's cluster check. `mmq.cu` takes upstream's exact `J_best-1` scale pad. `fattn-tile.cuh` was rewritten on upstream's refactored loaders (`#32901`): the q8_0 loaders, the `k_q8_0/v_q8_0` flags and the pipelined KQ loop were re-expressed against `flash_attn_load_tile`, `stride_tile_K` and the typed `K_ptr`/`s11` convention; `fattn-vec.cuh` uses upstream's `s31` for the mask row stride |
+| `3f04ba4d6` F32 few-row matvec | `ggml-cuda.cu` | early-outs return `false` now that the function is `bool` |
+| `d68e31e6d` repacked GLU fusion | `ggml-cuda.cu`, `fusion.cu` | the deferral expression lives in `fusion.cu::ggml_cuda_should_fuse_mul_mat`; `has_scale` comes from `ggml_get_src_scale` |
+| `0460ef324` shared-expert gate tail | `ggml-cuda.cu`, `fusion.cu` | block moved into `ggml_cuda_try_fuse` |
+| `9234a9a80`, `54f898f55` | `ggml-cuda.cu`, `fusion.cu` | overlap check and `ggml_cuda_fusion_inputs_ok` moved with the fusion code |
+| `7a14915af`, `6dad280c2` multi-matvec | `ggml-cuda.cu`, `fusion.cu` | the Q8_0 merge moved to `fusion.cu`; the F32 merge needs kernels from `ggml-cuda.cu`, so it became the non-static `ggml_cuda_try_fuse_f32_multi` (a `__global__` cannot cross translation units without RDC) |
+| `17c66c48a` xq cache | `ggml-cuda.cu`, `fattn-common.cuh` | `fattn-common.cuh` needs `<mutex>`; the invalidate call keeps upstream's `ggml_cuda_fusion_disabled()` guard |
+| `10ddc0939` few-column fusions | `ggml-cuda.cu` | `ncols` dispatch ported into `ggml_cuda_try_fuse_f32_multi` |
+| `872e1be9e` SIGMOID_MUL_ADD cases | `tests/test-backend-ops.cpp` | `test_sigmoid_mul_add` re-inserted next to `test_dsv4_hc_chain`, which git had interleaved |
+| `e132e2811` 11 furnace opts | `ggml-cuda.cu`, `fusion.cu` | the MoE down-reduce and the residual ADD -> RMS_NORM -> MUL hook moved into `ggml_cuda_try_fuse`; `cuda_ctx->cur_cgraph` set before the fusion |
+| `4218a63fe` FILL/TRI/DIAG gate | `ggml-cuda.cu` | kept upstream's `DIAG` type check plus `FILL` returning true |
+| `5ce3b024b` deterministic radix top-k | `top-k.cu` | dropped: upstream `#31084` makes tied selections deterministic itself. The partial-sum histogram unroll from the earlier furnace port stays |
+| `a50438333` M-RoPE fusion | `rope.cu`, `fusion.cu`, tests | upstream already accepts M-RoPE/IMRoPE in the fused kernel and the mode check: kept only `rope_store_cast` (f32 rounding before the f16 store) and the fork's `rope_dims` test coverage |
+| `6abbf842a`, `b62676613`, `aa70b45fe` GDN fusions | `ggml-cuda.cu`, `fusion.cu`, `norm.cuh`, `ssm-conv.cu` | hooks moved into `ggml_cuda_try_fuse`; `ggml_cuda_is_view_or_noop_public` defined in `ssm-conv.cu` (the helper is static in `common.cuh`) |
+| `2f2345d91`, `93851f34d` GCN MMQ config | `mmq-config-gcn.cuh` | only the gfx906 block was ported in front of upstream's newer generic rows (`gfx906` argument, `mmq-config-vega.cuh` still removed) |
+| `09dae7007`, `6d6b84b20` rollback snapshots | `llama-graph.cpp`, `llama-memory-recurrent.*` | upstream moved the snapshots into the state rows (`n_rs_seq` row groups) and `build_rs` derives `i0 = n_rs - state_copy->ne[0]`: reverted the fork's plane carrying `s_copy` (`get_n_s_copy`/`set_input_s_copy` removed). The fork's plane version produced a negative-size view and tripped `ggml_reshape_3d` on the first `-c 1024` perplexity run |
+| `585b8400a` kv_rows on GCN | `fattn-tile.cuh`, `fattn-vec.cuh`, `fattn.cu` | upstream only selects the `use_kv_rows` kernel variants on the indexed-bias path, so the fork's new GCN routing read dense rows (74 `kv_rows` op-test failures). The tile dispatch now goes through `launch_fattn_tile_switch_kv_rows`, the vector dispatch picks `use_kv_rows` when `src[5]` is set, and the native q8_0/q4_0 loaders gather through the list |
+
+Code adaptations required by upstream API changes (not conflicts):
+
+- `norm.cu`: the GCN fused kernels write f32 only; upstream added a BF16 dst instantiation of the
+  same dispatch, so both fast paths are guarded with `if constexpr (std::is_same_v<T, float>)`.
+- `repack-gcn.cu`: `quantize_row_q8_1_cuda` lost its `ids`/`type_src0` arguments (`#32018`), and the
+  file needs `<mutex>`.
+- `ggml-cuda.cu`: `ggml_cuda_mul_mat` is `bool` (scale fold), so every fork early-out returns
+  `false`; one preprocessor block that the merge left unbalanced was closed.
+- `fattn-common.cuh`/`fattn.cu`: the FATTN path decision and the native-tile predicates now also
+  exclude indexed bias only (the native loaders gather kv_rows, they cannot apply a bias).
+
+Validation (1x MI50 gfx906, ROCm 7.2.4, `build-llamacpp-rocm.sh` clean):
+
+- `test-backend-ops -b ROCm0 -o MUL_MAT,MUL_MAT_ID,RMS_NORM,RMS_NORM_MUL_ROPE,ROPE,TOPK,TOP_K,ADD,FLASH_ATTN_EXT,GET_ROWS,UNARY,SOFT_MAX,SSM_CONV,GATED_DELTA_NET`:
+  11031 OK, 0 failures; `FLASH_ATTN_EXT` alone 2/2 backends passed (including the 74 `kv_rows` cases).
+- `llama-perplexity -c 1024 --chunks 2`, Qwen3.5-0.8B BF16: repack on `13.0577`, repack off `13.0759`;
+  q8_0 KV `GGML_CUDA_FATTN_PATH=force_native` `13.0639` == `force_convert` `13.0639` (bit-identical).
+- `llama-bench -ngl 99 -p 512 -n 128 -r 3 -fa 1`, Qwen3.5-9B UD-Q4_K_XL: pp512 `1022.83 +- 8.02`,
+  tg128 `95.04 +- 1.19`. The 2026-11-08 base recorded 987.92 / 83.06, so the base change does not
+  regress the fork optimizations.
+
+Open follow-ups from this rebase:
+
+- The DPP mask-type fix landed inside the `topk-moe` commit (`85bf78281`) because it only surfaced
+  when that translation unit was built; squash it into the DPP commit if attribution matters.
+- The gfx906 FATTN config row (`256/256/16, occupancy 6, nbatch_K 128`) sits in the
+  `ggml_cuda_fattn_tile_get_config_amd_rdna` table while the native launch reads
+  `get_config_amd`, so it is inert on gfx906. Kept verbatim; needs a decision.
+- `mmq-config-gcn.cuh` keeps upstream's generic rows for every non-gfx906 GCN part and for
+  `J > 64`; only the five sweep winners per type are fork rows.
+
+---
+
 ## Correctness Notes
 
 - All repacked matvec/MMQ variants validated via `wikitext PPL` vs GEMM/canonical within noise (tokens in commit logs).
 - `ub=1 PPL` checks: Q5_K/Q6_K, Q8_0 (5.07 vs 5.12), MoE ID paths, FATTN clamp (no PPL regression cited; LDS correctness - clamp kernels are unreachable on gfx906 at base `a691b2345`, see FATTN Decode Attention).
 - `n_tokens/ne11==1` paths collapse to original launch -> single-stream byte-unchanged for concurrent-decode batching commits.
-- Env gates for debugging without rebuild: `GGML_CUDA_REPACK`, `GGML_CUDA_REPACK_Q8_0`, `GGML_CUDA_REPACK_MOE`, `GGML_CUDA_REPACK_NO_MMQ`, `REPACK_TRACE`, `REPACK_NOFOLD`, `GFXPROF`, `GGML_CUDA_FATTN_PATH` (`auto`/`force_convert`/`force_native` for `2b620d7b9` native `q8_0` tile).
+- Env gates for debugging without rebuild: `GGML_CUDA_REPACK`, `GGML_CUDA_REPACK_Q8_0`, `GGML_CUDA_REPACK_MOE`, `GGML_CUDA_REPACK_NO_MMQ`, `REPACK_TRACE`, `REPACK_NOFOLD`, `GFXPROF` (and `GFXPROF_NAMES`), `GGML_CUDA_FATTN_PATH` (`auto`/`force_convert`/`force_native` for the native `q8_0`/`q4_0` tile), `GGML_CUDA_FATTN_TILE_GQA`, `GGML_CUDA_NO_F32_MULTI`, `GGML_CUDA_NO_F32_ROWS`, `GGML_CUDA_TOPK_MOE_SERIAL`, `GGML_CUDA_NO_ADD_NORM_FUSION`, `GGML_CUDA_NO_ADD_UNARY_FUSION`, `GGML_CUDA_NO_NORM_PAIR_FUSION`, `GGML_CUDA_NO_CONV_STEP_FUSION`, `GGML_CUDA_DISABLE_FUSION`.
 - `test-backend-ops` on `gfx906` (`HIP` `ROCm 7.2.4`): after `Vega Q2_0` fix, `MUL_MAT` `1288/1288 OK` (`ROCm0`), `q2_0` `47/47`, `q4_K` `64/64`, `q5_K` `29/29`, `q6_K` `13/13`, `RMS_NORM` `51/51 OK` (fused + vectorized). Prior `J_best=0` abort blocked repack `Q4_K/Q5_K/Q6_K` coverage. `2b620d7b9` adds `mask s31` fix, `graph kernel guard` (MUL_MAT_ID quantize swap), `MMQ` `J_max`/`NVFP4` padding — no PPL delta, graph stable on spec-decode fan-out.
 - 2026-10-05 ports: full `build-llamacpp-rocm.sh` clean; `test-backend-ops -o MUL_MAT` / `-o RMS_NORM`
   / `-o TOPK` / `-o ADD` all `OK`; `llama-bench` Qwen3.5-9B UD-Q4_K_XL `-ngl 99 -p32 -n16` runs
@@ -425,7 +544,7 @@ Build via: `./build-llamacpp-rocm.sh` (requires `/opt/rocm-7.2.4`).
 1. Update `origin/master` (or `upstream/master`):
    ```bash
    git fetch origin
-   git log --oneline 7951f601e..origin/master | wc -l   # how many upstream commits since base
+   git rev-list --count 616c931e4..origin/master   # how many upstream commits since base
    ```
 2. Rebase fork branch:
    ```bash
@@ -433,7 +552,11 @@ Build via: `./build-llamacpp-rocm.sh` (requires `/opt/rocm-7.2.4`).
    git checkout gfx906/mi50-optimization
    git rebase origin/master   # or `git rebase upstream/master` then `git push --force-with-lease origin gfx906/mi50-optimization`
    ```
-    Expected conflicts: `ggml/src/ggml-cuda/ggml-cuda.cu`, `common.cuh`, `norm.cu`, `mmq.cu`, `mmq.cuh`, `topk-moe.cu`, `vecdotq.cuh`, `repack-gcn.cu` (buft iface), `src/llama-model.cpp`.
+    Expected conflicts: `ggml-cuda.cu` and `fusion.cu` (every fork fusion hook, upstream keeps moving
+    them), `fattn-tile.cuh`/`fattn-vec.cuh`/`fattn.cu` (native q8_0/q4_0 and kv_rows), `norm.cu`
+    (GCN fused paths), `mmq-config-gcn.cuh`, `mmq.cu`, `topk-moe.cu`, `top-k.cu`, `rope.cu`,
+    `common.cuh`, `graph.cuh` (graph structs), `repack-gcn.cu` (buft iface), `ssm-conv.cu`,
+    `llama-graph.cpp`/`llama-memory-recurrent.*` (rollback snapshots).
 3. Verify no silent behavior change when repack is off (`GGML_CUDA_REPACK=0` PPL vs upstream) and when `GGML_CUDA_FATTN_PATH=force_convert` matches non-native path.
 4. Bump **Base / merge-base** and **Commits ahead** in this doc.
 5. Update **File-level Impact** (`git diff --shortstat origin/master..HEAD`) and this checklist if upstream adds new files (e.g., `fattn.cu` tile changes).
@@ -444,12 +567,13 @@ Build via: `./build-llamacpp-rocm.sh` (requires `/opt/rocm-7.2.4`).
 ## Branch Topology
 
 ```
-upstream/master (ggml-org)  ──────────────────────►  a691b2345  (2026-11-08, current base)
-origin/master (this repo)      ──────────────────────►  a691b2345  (synced, no fork commits)
-origin/gfx906/mi50-optimization  ─── 7951f601e ──► d2685bff2  (published, 2026-11-05; rest unpushed)
+upstream/master (ggml-org)  ──────────────────────►  616c931e4  (2026-11-30, current base)
+origin/master (this repo)      ──────────────────────►  616c931e4  (synced, no fork commits)
+origin/gfx906/mi50-optimization  ─── old base ──► pre-2026-11-08 tip  (published; needs a force-push)
 backup/mi50-pre-rebase-20261018  ─── 4364bf723 ──► 87f850290  (older pre-rebase backup)
 backup/mi50-pre-rebase-20261108  ─── 7951f601e ──► 270fc1275  (tip before the 2026-11-08 rebase)
-local gfx906/mi50-optimization   ─── a691b2345 ──► 99 commits + rebase fixups
+backup/mi50-pre-rebase-20261130  ─── a691b2345 ──► b47b1cb38  (tip before the 2026-11-30 rebase)
+local gfx906/mi50-optimization   ─── 616c931e4 ──► 118 commits
 ```
 
 ---
@@ -874,6 +998,12 @@ Measurement (0.8B qwen35 decode, GFXPROF nograph n=1): serialized per-token 92.5
 
 ## Memory rollback snapshot fixes (2026-11-21)
 
+> Superseded 2026-11-30: upstream now widens the state tensor by `n_rs_seq` row groups and
+> `build_rs` derives `i0 = n_rs - state_copy->ne[0]`, so the fork's extra snapshot planes in the
+> `s_copy` list are gone and the two ports below reduce to upstream's layout (see "Rebase
+> 2026-11-30"). Kept for the reasoning. The conv-state/replay half (`get_rs_replay`,
+> `rep_*`) is still fork-visible and unchanged.
+
 Ported from furnace gfx906-perf `f654124d8` + `9bdf9fb00` (sixvolts, 2026-11-07), adapted to the
 upstream-refactored `build_rs`: this tree has no `s_copy_extra` - the custom-getter path gathers
 `s_copy_tail` (a view of s_copy from row 1 to the end), and the extra copy derives the plane count
@@ -903,6 +1033,13 @@ fails on the inert `llama-ui-assets` rule, pre-existing, unrelated):
   before for any snapshot-path change.
 
 ## FATTN kv_rows on the GCN kernels (2026-11-23, committed `585b8400a`)
+
+> Rewritten 2026-11-30 on upstream's refactored tile loaders (`#32901`) and dispatch: the six
+> hand-written tile loaders became one `gather` flag threaded into upstream's
+> `flash_attn_load_tile` (`KV_indirection` now includes `use_kv_rows`), and the kernel variants are
+> selected by `launch_fattn_tile_switch_kv_rows` / the vector `use_kv_rows` instantiation, because
+> upstream only wires that variant on the indexed-bias path. The list convention (`KV_rows_ptr +
+> sequence*ne11`, negative = row 0), the SWA window win and the measurements below are unchanged.
 
 `ggml_flash_attn_ext_rows` - attention over an explicit K/V cell list per slice, used by the
 unified KV cache (`cparams.fused_kv_rows`, default on with `kv_unified`) - was implemented only in
