@@ -8,6 +8,7 @@
 #include "vecdotq.cuh"
 #include "ggml-quants.h"
 #include <algorithm>
+#include <mutex>
 #include <vector>
 #include <cctype>
 #include <cmath>
@@ -5804,7 +5805,7 @@ static const block_q8_1 * repack_quantize_x(ggml_backend_cuda_context & ctx, con
         const int64_t ne10_padded, ggml_cuda_pool_alloc<char> & fallback, cudaStream_t stream) {
     const size_t bytes = src1->ne[3] * src1->ne[2] * src1->ne[1] * ne10_padded * sizeof(block_q8_1) / QK8_1;
     auto quantize = [&](char * out) {
-        quantize_row_q8_1_cuda((const float *) src1->data, nullptr, out, GGML_TYPE_Q8_0, src1->ne[0],
+        quantize_row_q8_1_cuda(src1->data, src1->type, out, src1->ne[0],
             src1->nb[1] / sizeof(float), src1->nb[2] / sizeof(float), src1->nb[3] / sizeof(float),
             ne10_padded, src1->ne[1], src1->ne[2], src1->ne[3], stream);
     };
