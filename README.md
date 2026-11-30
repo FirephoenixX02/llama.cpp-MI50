@@ -1,4 +1,65 @@
-# llama.cpp
+<div align="center">
+
+# llama.cpp - MI50 / gfx906 fork
+
+**ROCm/HIP optimizations for AMD Vega20 (Radeon Pro VII, MI50, MI60)**
+
+`FirephoenixX02/llama.cpp-MI50` / branch `gfx906/mi50-optimization` / rebased onto upstream `616c931e4` (2026-11-30) / MIT
+
+</div>
+
+<!-- fork: MI50 / gfx906 section, keep at the top; the upstream README starts at "Upstream llama.cpp" below -->
+## What this fork changes
+
+A fork of `llama.cpp` for one piece of hardware: AMD Vega20 on ROCm. Everything not listed here is
+upstream, and the branch is rebased onto upstream regularly. Commit inventory, per-file impact,
+conflict history and the correctness notes are in [FORK_TRACKING.md](FORK_TRACKING.md); ISA
+digest and the register/LDS audit tool are in [MI50_ISA_OPTIMIZATION_NOTES.md](MI50_ISA_OPTIMIZATION_NOTES.md).
+
+- **Repacked weights** (`GGML_CUDA_REPACK`, default on for GCN, `=0` opts out): K-quants and Q8_0
+  transformed at upload into a three-plane layout the decode matvec streams coalesced (~58% -> ~89%
+  of HBM bandwidth), plus a repacked MMQ tile GEMM for prefill, 3D expert stacks and 2D-weight x
+  3D-activation broadcast. BF16 weights are uploaded as F16. Per-type switches for Q8_0/Q5_1/IQ.
+- **GCN MMQ** tile config table swept on the MI50 (`bench/mmq/`), F32 GEMM and F32 row matvecs,
+  `solve_tri` up to k=64, batched repacked matvecs for 2-8 concurrent slots.
+- **FATTN**: native `q8_0`/`q4_0` K/V tile on GCN (no F16 shadow), `kv_rows` lists on the tile and
+  vector kernels, softmax-pipelined KQ loop, `GGML_CUDA_FATTN_PATH` (`auto`/`force_convert`/`force_native`)
+  and `GGML_CUDA_FATTN_TILE_GQA` A/B switches.
+- **Decode fusions**: GDN gate `ADD -> UNARY -> MUL` + beta sigmoid, fused recurrent conv step,
+  GDN q/k norm pair, fused gate/up GLU matvec, MoE down-projection -> weighted reduction, ranked
+  top-k for 256/512 experts.
+- **Fixes**: `FILL`/`TRI`/`DIAG` `supports_op` gate, HIP graph kernel-set guard, `ssm_conv` OOB
+  read, FATTN mask row stride, `-fgpu-flush-denormals-to-zero` removed (MMQ MXFP4 memory ordering).
+
+## Measurements on an MI50 (gfx906)
+
+`llama-bench -m <model>` with default flags, 5 reps, one Radeon Pro VII, ROCm 7.2.4. The baseline
+is the upstream commit this branch is rebased onto, built with the same script.
+
+| Model | Quant | Test | upstream `616c931e4` | this fork | Delta |
+|-------|-------|------|---------------------:|----------:|------:|
+| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 807.45 +- 6.49 | 1027.48 +- 4.39 | +27.2% |
+| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 74.83 +- 0.12 | 96.30 +- 0.05 | +28.7% |
+| Qwen3.5-0.8B | BF16 | pp512 | 4501.22 +- 113.53 | 6760.73 +- 512.18 | +50.2% |
+| Qwen3.5-0.8B | BF16 | tg128 | 210.46 +- 0.87 | 220.74 +- 1.36 | +4.9% |
+| Spark-X2.6-4B | Q8_0 | pp512 | 1654.70 +- 18.76 | 2231.55 +- 30.44 | +34.9% |
+| Spark-X2.6-4B | Q8_0 | tg128 | 115.01 +- 0.32 | 125.70 +- 0.39 | +9.3% |
+
+Tokens per second, all layers offloaded.
+
+## Build on gfx906
+
+```bash
+./build-llamacpp-rocm.sh   # ROCm 7.2.4 from /opt, -DGGML_HIP=ON -DGGML_HIP_GRAPHS=ON -DGPU_TARGETS=gfx906
+```
+
+[build.md](docs/build.md) covers the other backends and toolchains. Useful runtime switches:
+`GGML_CUDA_REPACK=0` (canonical weights), `GGML_CUDA_FATTN_PATH=force_convert` (FATTN without the
+native quantized-KV tile), `GGML_CUDA_NO_F32_MULTI=1`, `GGML_CUDA_DISABLE_FUSION=1`.
+
+---
+
+## Upstream llama.cpp
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
@@ -16,38 +77,6 @@
 [v1.0.0](https://huggingface.co/blog/ggml-org/llama-cpp-v1) / [ggml](https://github.com/ggml-org/ggml) / [ops](https://github.com/ggml-org/llama.cpp/blob/master/docs/ops.md) / [maintainer PRs](https://github.com/ggml-org/llama.cpp/pulls?q=is%3Apr%20is%3Aopen%20draft%3AFalse%20(author%3Asanmai%20OR%20author%3Argerganov%20OR%20author%3AKitaitiMakoto%20OR%20author%3Adanbev%20OR%20author%3Aaldehir%20OR%20author%3Amax-krasnyansky%20OR%20author%3ACISC%20OR%20author%3Aggerganov%20OR%20author%3Aam17an%20OR%20author%3Ajhen0409%20OR%20author%3Abartowski1182%20OR%20author%3Anikwen%20OR%20author%3Ahipudding%20OR%20author%3Aravi9%20OR%20author%3AServeurpersoCom%20OR%20author%3Athelittlefireman%20OR%20author%3Apwilkin%20OR%20author%3Areeselevine%20OR%20author%3Angxson%20OR%20author%3Ajeffbolznv%20OR%20author%3Amarty1885%20OR%20author%3A0cc4m%20OR%20author%3ATitaniumtown%20OR%20author%3Aangt%20OR%20author%3AIMbackK%20OR%20author%3Aarthw%20OR%20author%3AJohannesGaessler%20OR%20author%3AORippler%20OR%20author%3Aruixiang63%20OR%20author%3Axctan%20OR%20author%3AmasterFoad%20OR%20author%3Aallozaur%20OR%20author%3AAndreas-Krebbel%20OR%20author%3Ayomaytk%20OR%20author%3Aaendk%20OR%20author%3Awine99%20OR%20author%3Agaugarg-nv%20OR%20author%3Ataronaeo%20OR%20author%3Aforforever73%20OR%20author%3Achaxu01%20OR%20author%3Alhez%20OR%20author%3AAlekseiNikiforovIBM%20OR%20author%3Anetrunnereve%20OR%20author%3Afairydreaming%20OR%20author%3Aynankani%20OR%20author%3Aanujj)%20sort%3Aupdated-desc) / [dev stats](https://github.com/ggml-org/llama.cpp-dev) / [lib llama API](https://github.com/ggml-org/llama.cpp/issues/9289) / [llama-server REST API](https://github.com/ggml-org/llama.cpp/issues/9291)
 
 </div>
-
-<!-- fork: MI50 / gfx906 section, keep at the top; upstream text below is unmodified -->
-> **This repository is the MI50 / gfx906 fork of `llama.cpp`** (`FirephoenixX02/llama.cpp-MI50`,
-> branch `gfx906/mi50-optimization`), rebased onto upstream `616c931e4` (2026-11-30). It carries
-> ROCm/HIP changes for AMD Vega20 (Radeon Pro VII, MI50, MI60) only: repacked weight layout for
-> decode, GCN MMQ and F32 GEMM tiles, a native `q8_0`/`q4_0` FATTN tile, and GDN / MoE fusion
-> kernels. Everything else is upstream. The full commit inventory, per-file impact, conflict
-> history and validation notes are in [FORK_TRACKING.md](FORK_TRACKING.md); ISA notes and the
-> register audit are in [MI50_ISA_OPTIMIZATION_NOTES.md](MI50_ISA_OPTIMIZATION_NOTES.md).
-
-### Measurements on an MI50 (gfx906)
-
-`llama-bench -m <model>` with default flags, 5 reps, one Radeon Pro VII, ROCm 7.2.4. The baseline
-is the upstream commit this branch is rebased onto, built with the same script.
-
-| Model | Quant | Test | upstream `616c931e4` | this fork | Delta |
-|-------|-------|------|---------------------:|----------:|------:|
-| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 807.45 +- 6.49 | 1027.48 +- 4.39 | +27.2% |
-| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 74.83 +- 0.12 | 96.30 +- 0.05 | +28.7% |
-| Qwen3.5-0.8B | BF16 | pp512 | 4501.22 +- 113.53 | 6760.73 +- 512.18 | +50.2% |
-| Qwen3.5-0.8B | BF16 | tg128 | 210.46 +- 0.87 | 220.74 +- 1.36 | +4.9% |
-| Spark-X2.6-4B | Q8_0 | pp512 | 1654.70 +- 18.76 | 2231.55 +- 30.44 | +34.9% |
-| Spark-X2.6-4B | Q8_0 | tg128 | 115.01 +- 0.32 | 125.70 +- 0.39 | +9.3% |
-
-Tokens per second; all layers offloaded. On GCN the repacked weight buffers are enabled by default
-(`GGML_CUDA_REPACK=0` opts out), and FATTN uses the native quantized-KV tile when it fits
-(`GGML_CUDA_FATTN_PATH=force_convert` selects the f16 convert path).
-
-Build on gfx906 with `./build-llamacpp-rocm.sh` (ROCm 7.2.4 in `/opt`, `-DGPU_TARGETS=gfx906`);
-[build.md](docs/build.md) covers the other backends.
-
----
 
 ## Description
 
