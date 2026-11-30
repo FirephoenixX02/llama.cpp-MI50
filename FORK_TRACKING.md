@@ -14,7 +14,7 @@
 | **Base / merge-base** | `616c931e4` - `ggml : add HRX backend (experimental, TinyStories-15M) (#32700)` |
 | **Base date** | 2026-11-30 |
 | **Commits ahead of base** | 118 on `HEAD` (`git rev-list --count 616c931e4..HEAD`) |
-| **Last doc update** | 2026-11-30 (rebase onto `616c931e4`, 672 upstream commits; conflict resolutions and the dispatch adaptations in "Rebase 2026-11-30" below; build + op-tests + PPL + bench re-validated), 2026-11-23 (FATTN `kv_rows` in the GCN tile and vector kernels: SWA layers walk only the window list, multi-sequence ubatches get per-slice lists, see "FATTN kv_rows on the GCN kernels"), 2026-11-21 (memory rollback fixes ported from furnace `f654124d8` + `9bdf9fb00`, see "Memory rollback snapshot fixes"; no new generic perf in furnace since 2026-11-01 - tail is QSA sparse-decode streams, server, memory-rollback correctness), 2026-11-09 (HIP fast-math flags: compile/IR/ISA + op-tests 288/288 + same-host A/B, neutral on bench models; GCN F32 GEMM chunk-`ldc` fix; fattn-tile GQA-limit experiment (default reverted to grouped, env variant); chunked GDN prefill (mx iacopPBK PR #2) measured +67% op-level at qwen35 pp4096 and rejected, kept as a doc finding; attention audit refreshed; GDN gate fusion, fused conv step and the q/k norm-pair fusion ported + validated (see "GDN Gate Fusion", "Fused Recurrent Conv Step", "GDN q/k Norm-Pair Fusion"), committed through the norm-pair entry), 2026-11-08 (rebase onto `a691b2345`; MMID tile-spec adaptation + per-chunk HIP graph guard, see "Rebase 2026-11-08" below; all branch SHAs rewritten; + FATTN quantized-KV decode GQA-gap measured on the Pro VII, see "FATTN Decode Attention" below; grouped-VEC candidate built + measured (2-3x worse at every depth) + reverted same day, tree matches `f518082a3`) |
+| **Last doc update** | 2026-11-30 (baseline re-measured against `616c931e4`: 9B +27.2% pp512 / +28.7% tg128, 0.8B BF16 +50.2% / +4.9%, Spark 4B Q8_0 +34.9% / +9.3%, see "Benchmark vs upstream master (2026-11-30)"; README carries the same table), 2026-11-30 (rebase onto `616c931e4`, 672 upstream commits; conflict resolutions and the dispatch adaptations in "Rebase 2026-11-30" below; build + op-tests + PPL + bench re-validated), 2026-11-23 (FATTN `kv_rows` in the GCN tile and vector kernels: SWA layers walk only the window list, multi-sequence ubatches get per-slice lists, see "FATTN kv_rows on the GCN kernels"), 2026-11-21 (memory rollback fixes ported from furnace `f654124d8` + `9bdf9fb00`, see "Memory rollback snapshot fixes"; no new generic perf in furnace since 2026-11-01 - tail is QSA sparse-decode streams, server, memory-rollback correctness), 2026-11-09 (HIP fast-math flags: compile/IR/ISA + op-tests 288/288 + same-host A/B, neutral on bench models; GCN F32 GEMM chunk-`ldc` fix; fattn-tile GQA-limit experiment (default reverted to grouped, env variant); chunked GDN prefill (mx iacopPBK PR #2) measured +67% op-level at qwen35 pp4096 and rejected, kept as a doc finding; attention audit refreshed; GDN gate fusion, fused conv step and the q/k norm-pair fusion ported + validated (see "GDN Gate Fusion", "Fused Recurrent Conv Step", "GDN q/k Norm-Pair Fusion"), committed through the norm-pair entry), 2026-11-08 (rebase onto `a691b2345`; MMID tile-spec adaptation + per-chunk HIP graph guard, see "Rebase 2026-11-08" below; all branch SHAs rewritten; + FATTN quantized-KV decode GQA-gap measured on the Pro VII, see "FATTN Decode Attention" below; grouped-VEC candidate built + measured (2-3x worse at every depth) + reverted same day, tree matches `f518082a3`) |
 | **Upstream `origin/master`** | `616c931e4` (2026-11-30) - rebase done, see "Rebase 2026-11-30" below |
 | **Backup** | `backup/mi50-pre-rebase-20261130` at `b47b1cb38` (pre-rebase HEAD), plus `backup/mi50-pre-rebase-20261108` at `270fc1275` and `backup/mi50-pre-rebase-20261018` at `87f850290` |
 | **Donor** | `furnace/gfx906-perf` at `fc353a5ac` (2026-10-04, sixvolts) - 11 single-GPU generic opts ported, GDN/qwen4exp/server/tests-only excluded; round 2 at `4f30c1bda` (2026-11-01) - LDS rows, deterministic top-k, per-type switches, M-RoPE fusion (see below) |
@@ -288,6 +288,33 @@ rounds 1-2, bf16 repack, ISA notes).
 | 19 | `b143fd169` | FATTN MMA clamp nstages=1 / occupancy=1 for GCN (64KB LDS W64 dp4a) | killed (never-launched) mma-kernel spills; dropped 2026-11-08, see FATTN Decode Attention |
 | 20 | `0b8b50219` | Q2_0 MMQ config rows (fixes `J_best=0` abort), `Global` graph capture, substring `matches_filter` | MUL_MAT 1288/1288 OK |
 | 21 | `2b620d7b9` | Milpster port batch: native q8_0 FATTN tile + SW prefetch, FATTN mask `s31` fix, HIP graph kernel-func guard, MMQ `Q6_K I=64 occ2` + `J_max`/NVFP4 padding | see FATTN section below |
+
+---
+
+## Benchmark vs upstream master (2026-11-30)
+
+Baseline built in a worktree of `616c931e4` (the base of this branch) with
+`build-llamacpp-rocm.sh`, fork built from `93851f34d`, both on the same Radeon Pro VII, same
+session, default `llama-bench -m <model>` flags (no `-ngl`, no `-fa`; all layers offloaded, FA
+auto), 5 reps:
+
+| Model | Test | upstream `616c931e4` | fork | delta |
+|-------|------|---------------------:|-----:|------:|
+| Qwen3.5-9B UD-Q4_K_XL | pp512 | 807.45 +- 6.49 | 1027.48 +- 4.39 | **+27.2%** |
+| Qwen3.5-9B UD-Q4_K_XL | tg128 | 74.83 +- 0.12 | 96.30 +- 0.05 | **+28.7%** |
+| Qwen3.5-0.8B BF16 | pp512 | 4501.22 +- 113.53 | 6760.73 +- 512.18 | **+50.2%** |
+| Qwen3.5-0.8B BF16 | tg128 | 210.46 +- 0.87 | 220.74 +- 1.36 | **+4.9%** |
+| Spark-X2.6-4B Q8_0 | pp512 | 1654.70 +- 18.76 | 2231.55 +- 30.44 | **+34.9%** |
+| Spark-X2.6-4B Q8_0 | tg128 | 115.01 +- 0.32 | 125.70 +- 0.39 | **+9.3%** |
+
+The same table is in the fork's [README](README.md). The 0.8B is the prefill-heavy case (repacked
+Q8_0/Q5_1 defaults + F32 GEMM/row matvecs), the 9B the Q4_K decode case (repack matvec + GDN/MoE
+fusions), Spark the Q8_0 case that also takes the FATTN native tile at depth.
+
+Pre-rebase reference (2026-11-08 base `a691b2345`, `-ngl 99 -p 512 -n 128 -r 3`): 987.92 / 83.06
+for the 9B. The 2026-11-30 numbers above are not directly comparable to it because the default
+flags differ (no `-ngl`, no `-fa`), but the direction and size of the deltas against the base are
+unchanged.
 
 ---
 
