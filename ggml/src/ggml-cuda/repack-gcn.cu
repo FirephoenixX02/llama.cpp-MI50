@@ -946,10 +946,17 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q4k_repacked(
 // wave reads 1024 B of the quant plane per row: the same request shape as the Q4_K
 // kernel's nibble plane, at half the bytes per weight. Chunk word m holds weights
 // 16m..16m+15 with byte j, field k = weight 16m+4k+j, so (w >> 2k) & 0x03030303 is the
-// dp4a operand for q8_1 word k. The per-16 sum of the activations (needed for the
-// -dmin*m term of the K-quant, and for the -1 offset of Q2_0) is 4 dp4a against
-// 0x01010101 and is shared by the rows the lane holds.
-template <ggml_type type>
+// dp4a operand for q8_1 word k.
+//
+// The activation is 72 B per 64-weight unit against 16 B of weights, so the lane holds
+// ROWS rows and reuses one xq read for all of them. ROWS=2 is enough once the matrices
+// are long (lm head), the small decode matrices want 4: they are one residency round of
+// waves, and more rows per lane is what keeps the loads in flight there.
+//
+// Q2_K needs the sum of each 16-weight half (the -dmin*m term): 4 dp4a against
+// 0x01010101, shared by the rows. Q2_0's value is d*(q-1), so its offset is the sum of a
+// whole 32-weight q8_1 block, which the activation already stores in ds.y: no dp4a at all.
+template <ggml_type type, int ROWS>
 static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
         const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
         float * __restrict__ y, const uint32_t ne0, const uint32_t ne1,
@@ -961,68 +968,83 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
     static_assert(IS_K || type == GGML_TYPE_Q2_0, "unsupported type");
     GGML_UNUSED_VARS(ids_src1, ids_dst, expert_bounds, n_expert, expert_stride, xs_id, dst_s1);
 
-    constexpr int ROWS = 2;
     const int wave = threadIdx.x >> 6;
     const int lane = threadIdx.x & 63;
     const int row0 = blockIdx.x * (ROWS * 4) + wave * ROWS;
 
     const uint32_t qrow = (uint32_t) repack_q2_qrow(ne0); // quant-plane bytes per row
-    const uint32_t nu   = ne0 >> 4;                       // 16-weight chunks per row
-    const uint32_t n64  = nu >> 2;                       // 64-weight units per row
+    const uint32_t qr16 = qrow >> 4;                      // 64-weight units per row
+    const uint32_t nu   = ne0 >> 4;                      // 16-weight chunks per row
+    const uint32_t n64  = nu >> 2;                       // 64-weight units per row (data)
 
     const uint8_t  * smp = wbase + (size_t) ne1 * qrow;
     const uint32_t * ddp = reinterpret_cast<const uint32_t *>(smp + (size_t) ne1 * nu);
     const uint16_t * d2p = reinterpret_cast<const uint16_t *>(smp);
 
-    float acc[ROWS] = {0.0f, 0.0f};
+    float acc[ROWS] = {};
 
     for (uint32_t u = lane; u < n64; u += 64) {
         const block_q8_1 * xb = xq + 2 * u; // 64 weights = 2 q8_1 blocks
         const float dx0 = __low2float(xb[0].ds);
         const float dx1 = __low2float(xb[1].ds);
 
-        int s16[4];
+        int   s16[4] = {0, 0, 0, 0};
+        float s32[2] = {0.0f, 0.0f};
+        if constexpr (IS_K) {
 #pragma unroll
-        for (int m = 0; m < 4; m++) {
-            const int * xq32 = reinterpret_cast<const int *>(xb[m >> 1].qs) + 4 * (m & 1);
-            int sumi = 0;
+            for (int m = 0; m < 4; m++) {
+                const int * xq32 = reinterpret_cast<const int *>(xb[m >> 1].qs) + 4 * (m & 1);
+                int sumi = 0;
 #pragma unroll
-            for (int j = 0; j < 4; j++) {
-                sumi = ggml_cuda_dp4a(0x01010101, xq32[j], sumi);
+                for (int j = 0; j < 4; j++) {
+                    sumi = ggml_cuda_dp4a(0x01010101, xq32[j], sumi);
+                }
+                s16[m] = sumi;
             }
-            s16[m] = sumi;
+        } else {
+            s32[0] = __high2float(xb[0].ds);
+            s32[1] = __high2float(xb[1].ds);
+        }
+
+        // rows clamped, not branched, so every row's plane is in flight before the first
+        // dot; the store below is masked
+        uint4    wq[ROWS];
+        uint32_t smv[ROWS] = {};
+        uint32_t ddv[ROWS] = {};
+        uint32_t d2v[ROWS] = {};
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {
+            const uint32_t row = min(row0 + r, (int) ne1 - 1);
+            wq[r] = reinterpret_cast<const uint4 *>(wbase + (size_t) row * qrow)[u];
+            if constexpr (IS_K) {
+                smv[r] = *reinterpret_cast<const uint32_t *>(smp + (size_t) row * nu + 4 * u);
+                ddv[r] = ddp[(size_t) row * (ne0 >> 8) + (u >> 2)];
+            } else {
+                d2v[r] = d2p[(size_t) row * (ne0 >> 6) + u];
+            }
         }
 
 #pragma unroll
         for (int r = 0; r < ROWS; r++) {
-            const uint32_t row = row0 + r;
-            if (row >= ne1) {
-                continue;
-            }
-            const uint4    wq = reinterpret_cast<const uint4 *>(wbase + (size_t) row * qrow)[u];
-            const uint32_t qa[4] = { wq.x, wq.y, wq.z, wq.w };
-
+            const uint32_t qa[4] = { wq[r].x, wq[r].y, wq[r].z, wq[r].w };
             float dsc[4];
             float deff[4];
             if constexpr (IS_K) {
-                const uint32_t sm = *reinterpret_cast<const uint32_t *>(smp + (size_t) row * nu + 4 * u);
-                const uint32_t dd = ddp[(size_t) row * (ne0 >> 8) + (u >> 2)];
-                const uint16_t d_bits    = (uint16_t)(dd & 0xFFFF);
-                const uint16_t dmin_bits = (uint16_t)(dd >> 16);
+                const uint16_t d_bits    = (uint16_t)(ddv[r] & 0xFFFF);
+                const uint16_t dmin_bits = (uint16_t)(ddv[r] >> 16);
                 const float d    = __half2float(*reinterpret_cast<const __half *>(&d_bits));
                 const float dmin = __half2float(*reinterpret_cast<const __half *>(&dmin_bits));
 #pragma unroll
                 for (int m = 0; m < 4; m++) {
-                    const uint32_t sc = (sm >> (8 * m)) & 0xFFu;
-                    dsc[m]  = d    * (float)(sc & 0x0Fu);
-                    deff[m] = dmin * (float)(sc >> 4);
+                    const uint32_t sc = (smv[r] >> (8 * m)) & 0xFFu;
+                    dsc[m]  = d    * float(sc & 0x0Fu);
+                    deff[m] = dmin * float(sc >> 4);
                 }
             } else {
-                const float d = __half2float(*reinterpret_cast<const __half *>(&d2p[(size_t) row * (ne0 >> 6) + u]));
+                const float d = __half2float(*reinterpret_cast<const __half *>(&d2v[r]));
 #pragma unroll
                 for (int m = 0; m < 4; m++) {
-                    dsc[m]  = d; // Q2_0: x = d*(q - 1), so scale and offset are both d
-                    deff[m] = d;
+                    dsc[m] = d; // Q2_0: x = d*(q - 1), so the scale and the offset are both d
                 }
             }
 
@@ -1030,13 +1052,17 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
             for (int m = 0; m < 4; m++) {
                 const uint32_t q = qa[m];
                 const int * xq32 = reinterpret_cast<const int *>(xb[m >> 1].qs) + 4 * (m & 1);
-                const float dx = (m >> 1) == 0 ? dx0 : dx1;
                 int idot = 0;
                 idot = ggml_cuda_dp4a((int)( q        & 0x03030303u), xq32[0], idot);
                 idot = ggml_cuda_dp4a((int)((q >>  2) & 0x03030303u), xq32[1], idot);
                 idot = ggml_cuda_dp4a((int)((q >>  4) & 0x03030303u), xq32[2], idot);
                 idot = ggml_cuda_dp4a((int)((q >>  6) & 0x03030303u), xq32[3], idot);
-                acc[r] += dx * (dsc[m] * (float) idot - deff[m] * (float) s16[m]);
+                const float dx = (m >> 1) == 0 ? dx0 : dx1;
+                if constexpr (IS_K) {
+                    acc[r] += dx * (dsc[m] * float(idot) - deff[m] * float(s16[m]));
+                } else { // the -1 offset is one 32-weight sum per q8_1 block, taken on the even half
+                    acc[r] += dsc[m] * (dx * float(idot) - ((m & 1) == 0 ? s32[m >> 1] : 0.0f));
+                }
             }
         }
     }
@@ -1052,6 +1078,27 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
     GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, ids_src1, ids_dst, expert_bounds, n_expert, expert_stride, xs_id, dst_s1);
     NO_DEVICE_CODE;
 #endif // defined(GGML_USE_HIP) && defined(GCN)
+}
+
+// 4 rows per lane for the short decode matrices, 2 once the row count alone fills the
+// device (see the kernel comment). GGML_CUDA_Q2_ROWS forces one for the A/B.
+template <ggml_type type>
+static void launch_mul_mat_vec_q2_repacked(const uint8_t * w, const block_q8_1 * xq, float * y,
+        const int64_t ne0, const int64_t ne1, cudaStream_t stream) {
+    static const int rows = getenv("GGML_CUDA_Q2_ROWS") ? atoi(getenv("GGML_CUDA_Q2_ROWS")) : 4;
+    auto go = [&](auto r_c) {
+        constexpr int R = decltype(r_c)::value;
+        const dim3 grid((ne1 + 4 * R - 1) / (4 * R), 1, 1);
+        mul_mat_vec_q2_repacked<type, R><<<grid, 256, 0, stream>>>(
+            w, xq, y, (uint32_t) ne0, (uint32_t) ne1, nullptr, nullptr, nullptr, 0, 0, 0, 0);
+    };
+    if (rows >= 8) {
+        go(std::integral_constant<int, 8>{});
+    } else if (rows >= 4) {
+        go(std::integral_constant<int, 4>{});
+    } else {
+        go(std::integral_constant<int, 2>{});
+    }
 }
 
 // Spread 4 bits (b0..b3) to bit 4 of bytes 0..3 - positions the Q5_K
@@ -5912,16 +5959,8 @@ static void ggml_cuda_mul_mat_repacked_slice(ggml_backend_cuda_context & ctx,
                     const dim3 grid((ne01 + 7) / 8, 1, 1);
                     mul_mat_vec_nib_repacked<REPACK_NIB_IQ3S><<<grid, 256, 0, stream>>>(w, xq_j, dst_j, (uint32_t) ne00, (uint32_t) ne01);
                 } break;
-                case GGML_TYPE_Q2_K: {
-                    const dim3 grid((ne01 + 7) / 8, 1, 1);
-                    mul_mat_vec_q2_repacked<GGML_TYPE_Q2_K><<<grid, 256, 0, stream>>>(
-                        w, xq_j, dst_j, (uint32_t) ne00, (uint32_t) ne01, nullptr, nullptr, nullptr, 0, 0, 0, 0);
-                } break;
-                case GGML_TYPE_Q2_0: {
-                    const dim3 grid((ne01 + 7) / 8, 1, 1);
-                    mul_mat_vec_q2_repacked<GGML_TYPE_Q2_0><<<grid, 256, 0, stream>>>(
-                        w, xq_j, dst_j, (uint32_t) ne00, (uint32_t) ne01, nullptr, nullptr, nullptr, 0, 0, 0, 0);
-                } break;
+                case GGML_TYPE_Q2_K: launch_mul_mat_vec_q2_repacked<GGML_TYPE_Q2_K>(w, xq_j, dst_j, ne00, ne01, stream); break;
+                case GGML_TYPE_Q2_0: launch_mul_mat_vec_q2_repacked<GGML_TYPE_Q2_0>(w, xq_j, dst_j, ne00, ne01, stream); break;
                 case GGML_TYPE_Q8_0: {
                     // K=320 flat: every lane loads useful bytes (seg leaves 6/16 idle)
                     if (ne00 == 320) {
