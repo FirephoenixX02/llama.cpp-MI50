@@ -26,6 +26,13 @@
 // Enabled by default on GCN devices (runtime env GGML_CUDA_REPACK=off
 // opts out). Weights placed
 // in this buffer type cannot be read back (get_tensor aborts).
+//
+// Q2 (Q2_0, Q2_K) keeps the 2-bit payload: one u32 per 16 weights, byte j,
+// field k holding weight 4k+j, so (w >> 2k) & 0x03030303 is the dp4a operand
+// for q8_1 word k and no expansion to a byte/nibble plane is needed. Planes
+// per row: quant (K/4 B, padded by 16 B when that is a power of two), then
+// sc|m u8 per 16 weights and fp16 d|dmin per 256 for Q2_K, or fp16 d per 64
+// weights for Q2_0. Same bytes per weight as the file (2.625 / 2.25 bpw).
 
 bool ggml_backend_buft_is_cuda_repack(ggml_backend_buffer_type_t buft);
 
