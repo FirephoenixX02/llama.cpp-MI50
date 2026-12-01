@@ -942,21 +942,25 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q4k_repacked(
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
-// Q2_0 / Q2_K decode matvec. A lane owns a 64-weight unit (4 x 16-weight chunks), so one
-// wave reads 1024 B of the quant plane per row: the same request shape as the Q4_K
-// kernel's nibble plane, at half the bytes per weight. Chunk word m holds weights
-// 16m..16m+15 with byte j, field k = weight 16m+4k+j, so (w >> 2k) & 0x03030303 is the
-// dp4a operand for q8_1 word k.
+// Q2_0 / Q2_K decode matvec. A lane owns a 64-weight unit (4 x 16-weight chunks): chunk
+// word m holds weights 16m..16m+15 with byte j, field k = weight 16m+4k+j, so
+// (w >> 2k) & 0x03030303 is the dp4a operand for q8_1 word k.
 //
-// The activation is 72 B per 64-weight unit against 16 B of weights, so the lane holds
-// ROWS rows and reuses one xq read for all of them. ROWS=2 is enough once the matrices
-// are long (lm head), the small decode matrices want 4: they are one residency round of
-// waves, and more rows per lane is what keeps the loads in flight there.
+// A wave is GROUPS row groups of LPR lanes: one row's K is split over LPR lanes and the
+// group reduces at the end, so a wave covers 64/LPR rows. LPR = 64 leaves a lane 1-2 units
+// of work and the groups cannot share the activation read (a K = 4096..5120 ffn row
+// measured 389 GB/s); LPR = 16 gives 4 rows per wave, 4-17 units per lane, and its 4 groups
+// read the same units, so the activation request is shared, not duplicated.
+//
+// The activation is 72 B per 64-weight unit against 16 B of weights, so a lane also holds
+// ROWS rows and reuses one xq read for all of them (ROWS = 2 is the model-level best).
+// Rows are clamped, not branched, so every row's plane is in flight before the first dot;
+// the store below is masked.
 //
 // Q2_K needs the sum of each 16-weight half (the -dmin*m term): 4 dp4a against
 // 0x01010101, shared by the rows. Q2_0's value is d*(q-1), so its offset is the sum of a
 // whole 32-weight q8_1 block, which the activation already stores in ds.y: no dp4a at all.
-template <ggml_type type, int ROWS>
+template <ggml_type type, int LPR, int ROWS>
 static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
         const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
         float * __restrict__ y, const uint32_t ne0, const uint32_t ne1,
@@ -968,14 +972,16 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
     static_assert(IS_K || type == GGML_TYPE_Q2_0, "unsupported type");
     GGML_UNUSED_VARS(ids_src1, ids_dst, expert_bounds, n_expert, expert_stride, xs_id, dst_s1);
 
+    constexpr int GROUPS = 64 / LPR;
     const int wave = threadIdx.x >> 6;
     const int lane = threadIdx.x & 63;
-    const int row0 = blockIdx.x * (ROWS * 4) + wave * ROWS;
+    const int grp  = lane / LPR; // row group of this lane
+    const int li   = lane % LPR; // lane within the row's K split
+    const int row0 = blockIdx.x * (4 * GROUPS * ROWS) + wave * (GROUPS * ROWS) + grp * ROWS;
 
     const uint32_t qrow = (uint32_t) repack_q2_qrow(ne0); // quant-plane bytes per row
-    const uint32_t qr16 = qrow >> 4;                      // 64-weight units per row
     const uint32_t nu   = ne0 >> 4;                      // 16-weight chunks per row
-    const uint32_t n64  = nu >> 2;                       // 64-weight units per row (data)
+    const uint32_t n64  = nu >> 2;                       // 64-weight units per row
 
     const uint8_t  * smp = wbase + (size_t) ne1 * qrow;
     const uint32_t * ddp = reinterpret_cast<const uint32_t *>(smp + (size_t) ne1 * nu);
@@ -983,7 +989,7 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
 
     float acc[ROWS] = {};
 
-    for (uint32_t u = lane; u < n64; u += 64) {
+    for (uint32_t u = li; u < n64; u += LPR) {
         const block_q8_1 * xb = xq + 2 * u; // 64 weights = 2 q8_1 blocks
         const float dx0 = __low2float(xb[0].ds);
         const float dx1 = __low2float(xb[1].ds);
@@ -1006,8 +1012,6 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
             s32[1] = __high2float(xb[1].ds);
         }
 
-        // rows clamped, not branched, so every row's plane is in flight before the first
-        // dot; the store below is masked
         uint4    wq[ROWS];
         uint32_t smv[ROWS] = {};
         uint32_t ddv[ROWS] = {};
@@ -1069,8 +1073,8 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
 
 #pragma unroll
     for (int r = 0; r < ROWS; r++) {
-        const float a = warp_reduce_sum<64>(acc[r]);
-        if (lane == 0 && (row0 + r) < (int) ne1) {
+        const float a = warp_reduce_sum<LPR>(acc[r]);
+        if (li == 0 && (row0 + r) < (int) ne1) {
             y[row0 + r] = a;
         }
     }
@@ -1080,24 +1084,33 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
-// 4 rows per lane for the short decode matrices, 2 once the row count alone fills the
-// device (see the kernel comment). GGML_CUDA_Q2_ROWS forces one for the A/B.
+// Lanes per row: 32 once a row has that many units, else 16, else the whole wave on one
+// row. Model-level A/B (Ternary-Bonsai Q2_0, tg128): 32 52.82, 16 52.01, 64 47.62 t/s.
+// GGML_CUDA_Q2_LPR / GGML_CUDA_Q2_ROWS force one for the A/B.
 template <ggml_type type>
 static void launch_mul_mat_vec_q2_repacked(const uint8_t * w, const block_q8_1 * xq, float * y,
         const int64_t ne0, const int64_t ne1, cudaStream_t stream) {
-    static const int rows = getenv("GGML_CUDA_Q2_ROWS") ? atoi(getenv("GGML_CUDA_Q2_ROWS")) : 4;
-    auto go = [&](auto r_c) {
-        constexpr int R = decltype(r_c)::value;
-        const dim3 grid((ne1 + 4 * R - 1) / (4 * R), 1, 1);
-        mul_mat_vec_q2_repacked<type, R><<<grid, 256, 0, stream>>>(
+    static const int rows    = getenv("GGML_CUDA_Q2_ROWS") ? atoi(getenv("GGML_CUDA_Q2_ROWS")) : 2;
+    static const int lpr_env = getenv("GGML_CUDA_Q2_LPR")  ? atoi(getenv("GGML_CUDA_Q2_LPR"))  : 0;
+    const int64_t n64 = ne0 / 64;
+    const int lpr = lpr_env ? lpr_env : (n64 >= 32 ? 32 : (n64 >= 16 ? 16 : 64));
+
+    auto go = [&](auto l_c, auto r_c) {
+        constexpr int L  = decltype(l_c)::value;
+        constexpr int R  = decltype(r_c)::value;
+        constexpr int RB = 4 * (64 / L) * R; // rows per 256-thread block
+        const dim3 grid((ne1 + RB - 1) / RB, 1, 1);
+        mul_mat_vec_q2_repacked<type, L, R><<<grid, 256, 0, stream>>>(
             w, xq, y, (uint32_t) ne0, (uint32_t) ne1, nullptr, nullptr, nullptr, 0, 0, 0, 0);
     };
-    if (rows >= 8) {
-        go(std::integral_constant<int, 8>{});
-    } else if (rows >= 4) {
-        go(std::integral_constant<int, 4>{});
+    if (rows >= 4) {
+        if (lpr <= 16)      { go(std::integral_constant<int, 16>{}, std::integral_constant<int, 4>{}); }
+        else if (lpr <= 32) { go(std::integral_constant<int, 32>{}, std::integral_constant<int, 4>{}); }
+        else                { go(std::integral_constant<int, 64>{}, std::integral_constant<int, 4>{}); }
     } else {
-        go(std::integral_constant<int, 2>{});
+        if (lpr <= 16)      { go(std::integral_constant<int, 16>{}, std::integral_constant<int, 2>{}); }
+        else if (lpr <= 32) { go(std::integral_constant<int, 32>{}, std::integral_constant<int, 2>{}); }
+        else                { go(std::integral_constant<int, 64>{}, std::integral_constant<int, 2>{}); }
     }
 }
 
