@@ -32,6 +32,33 @@ static __host__ __device__ inline int64_t repack_q4k_nsp(const int64_t ne0) {
     return (n_sub & (n_sub - 1)) == 0 ? n_sub + 1 : n_sub;
 }
 
+// Q2 payload: one 16-weight chunk is a single u32 whose byte j, 2-bit field k holds
+// weight 4k+j, so (w >> 2k) & 0x03030303 is the dp4a operand for the four weights that
+// q8_1 word k covers. Keeping the payload at 2 bits (instead of spreading it to a byte
+// or a nibble per weight) is the whole point: 84 B per 256 weights, same as the file.
+//
+// Row stride of the quant plane (ne0/4 bytes, 16 B per 64-weight unit) is padded by 16 B
+// when it is a power of two, for the same alias reason as repack_q4k_nsp.
+static __host__ __device__ inline int64_t repack_q2_pad(const int64_t ne0) {
+    const int64_t qrow = ne0 / 4;
+    return (qrow & (qrow - 1)) == 0 ? 16 : 0;
+}
+
+// Bytes per row of the Q2 quant plane (4 B per 16-weight chunk).
+static __host__ __device__ inline int64_t repack_q2_qrow(const int64_t ne0) {
+    return ne0 / 4 + repack_q2_pad(ne0);
+}
+
+// Q2_0: quant plane, then fp16 d per 64 weights.
+// Q2_K: quant plane, then sc|m u8 per 16 weights, then fp16 d|dmin per 256 weights.
+static size_t repack_q2_nbytes(const ggml_type type, const int64_t ne0, const int64_t ne1) {
+    const size_t q = (size_t) ne1 * repack_q2_qrow(ne0);
+    if (type == GGML_TYPE_Q2_K) {
+        return q + (size_t) ne1 * (ne0 / 16) + (size_t) ne1 * (ne0 / 256) * 4;
+    }
+    return q + (size_t) ne1 * (ne0 / 64) * 2;
+}
+
 // Plane bytes per type:
 //   Q3_K: 8 lo2 + 4 hi1 + 2 signed-scale-pair per sub-block, 2 (d) per superblock
 //   Q4_K: 16 nib + 2 sc|m per sub-block, 4 (d|dmin fp16) per superblock
@@ -67,6 +94,8 @@ static inline size_t repack_gcn_nbytes(const ggml_type type_in, const int64_t ne
         case GGML_TYPE_IQ4_NL:
         case GGML_TYPE_IQ4_XS:
         case GGML_TYPE_IQ3_S:  return (size_t) ne1 * nsp * 18;
+        case GGML_TYPE_Q2_K:
+        case GGML_TYPE_Q2_0:   return repack_q2_nbytes(type, ne0, ne1);
         case GGML_TYPE_BF16:   return (size_t) ne1 * ne0 * sizeof(ggml_fp16_t); // stored as f16, canonical row-major
         default:             GGML_ABORT("unsupported repack type");
     }
@@ -130,6 +159,16 @@ bool ggml_cuda_repack_tensor_supported(const ggml_tensor * t) {
             // GGML_CUDA_REPACK_Q5_1=off opts out.
             static const bool q51 = repack_env_enabled("GGML_CUDA_REPACK_Q5_1", true);
             return q51 && t->ne[0] % 32 == 0;
+        }
+        case GGML_TYPE_Q2_K:
+        case GGML_TYPE_Q2_0: {
+            // 2-bit planes (6.4 in ARCHITECTURE.md): dense 2D weights only, no expert kernels yet.
+            // One switch per type, GGML_CUDA_REPACK_Q2_K / _Q2_0=0 opts out.
+            static const bool q2k = repack_env_enabled("GGML_CUDA_REPACK_Q2_K", true);
+            static const bool q20 = repack_env_enabled("GGML_CUDA_REPACK_Q2_0", true);
+            const bool on  = t->type == GGML_TYPE_Q2_K ? q2k : q20;
+            const int64_t qk = t->type == GGML_TYPE_Q2_K ? 256 : 64;
+            return on && ggml_n_dims(t) == 2 && t->ne[0] % qk == 0;
         }
         case GGML_TYPE_BF16: {
             // gfx906 has no bf16 compute: the stock path dequantizes to f32 and runs Sgemm,
@@ -603,6 +642,79 @@ static void repack_q4_0_host(const block_q4_0 * blocks, uint8_t * dst, const int
     }
 }
 
+// Q2_K: 16-weight chunks in the dp4a-ready transposed packing (see repack_q2_pad), the
+// sc|m bytes in sub-block order, then raw fp16 d, dmin per 256 weights. Same 84 B per
+// superblock as block_q2_K, so the buffer is the size of the file tensor.
+static void repack_q2k_host(const block_q2_K * blocks, uint8_t * dst, const int64_t ne0, const int64_t ne1) {
+    const int64_t n_blocks = ne0 / 256;
+    const int64_t qrow     = repack_q2_qrow(ne0);
+    uint8_t * qp = dst;
+    uint8_t * sp = dst + (size_t) ne1 * qrow;
+    uint8_t * dp = sp + (size_t) ne1 * (ne0 / 16);
+
+    // zero the 16 B quant-plane pad so a padded row reads as zero weights
+    for (int64_t row = 0; row < ne1; row++) {
+        memset(qp + (size_t) row * qrow + ne0 / 4, 0, qrow - ne0 / 4);
+    }
+
+    for (int64_t row = 0; row < ne1; row++) {
+        const block_q2_K * b = &blocks[row * n_blocks];
+        uint32_t * qd = (uint32_t *)(qp + (size_t) row * qrow);
+        uint8_t  * sd = sp + (size_t) row * (ne0 / 16);
+        for (int64_t blk = 0; blk < n_blocks; blk++) {
+            const uint8_t * qs = b[blk].qs;
+            for (int u = 0; u < 16; u++) {
+                // chunk u covers weights 16u..16u+15: 128-weight group g, shift j, half h
+                const int     g   = u >> 3;
+                const int     m   = u & 7;
+                const int     j   = m >> 1;
+                const int     h   = m & 1;
+                const uint8_t * s = qs + 32 * g + 16 * h;
+                uint32_t w = 0;
+                for (int jj = 0; jj < 4; jj++) {      // byte = weight 4k+jj lane
+                    for (int k = 0; k < 4; k++) {    // field = q8_1 word
+                        w |= (uint32_t)((s[4 * k + jj] >> (2 * j)) & 3) << (2 * k + 8 * jj);
+                    }
+                }
+                qd[blk * 16 + u] = w;
+                sd[blk * 16 + u] = b[blk].scales[u];
+            }
+            memcpy(dp + (size_t) row * n_blocks * 4 + blk * 4, &b[blk].dm, 4);
+        }
+    }
+}
+
+// Q2_0: same 16-weight chunks (source: byte 4u+k holds weights 16u+4k..+4k+3), then the
+// block's fp16 d per 64 weights. 18 B per 64 weights, as in the file.
+static void repack_q2_0_host(const block_q2_0 * blocks, uint8_t * dst, const int64_t ne0, const int64_t ne1) {
+    const int64_t n_blocks = ne0 / 64;
+    const int64_t qrow     = repack_q2_qrow(ne0);
+    uint8_t  * qp = dst;
+    uint16_t * dp = (uint16_t *)(dst + (size_t) ne1 * qrow);
+
+    for (int64_t row = 0; row < ne1; row++) {
+        memset(qp + (size_t) row * qrow + ne0 / 4, 0, qrow - ne0 / 4);
+    }
+
+    for (int64_t row = 0; row < ne1; row++) {
+        const block_q2_0 * b = &blocks[row * n_blocks];
+        uint32_t * qd = (uint32_t *)(qp + (size_t) row * qrow);
+        for (int64_t blk = 0; blk < n_blocks; blk++) {
+            const uint8_t * qs = b[blk].qs;
+            for (int u = 0; u < 4; u++) {
+                uint32_t w = 0;
+                for (int jj = 0; jj < 4; jj++) {
+                    for (int k = 0; k < 4; k++) {
+                        w |= (uint32_t)((qs[4 * u + k] >> (2 * jj)) & 3) << (2 * k + 8 * jj);
+                    }
+                }
+                qd[blk * 4 + u] = w;
+            }
+            memcpy(&dp[row * n_blocks + blk], &b[blk].d, 2);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------
 // kernels (GCN only — guarded so non-HIP / non-GCN builds still compile)
 // ---------------------------------------------------------------------
@@ -830,7 +942,119 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q4k_repacked(
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
-// Spread 4 bits (b0..b3) to bit 4 of bytes 0..3 — positions the Q5_K
+// Q2_0 / Q2_K decode matvec. A lane owns a 64-weight unit (4 x 16-weight chunks), so one
+// wave reads 1024 B of the quant plane per row: the same request shape as the Q4_K
+// kernel's nibble plane, at half the bytes per weight. Chunk word m holds weights
+// 16m..16m+15 with byte j, field k = weight 16m+4k+j, so (w >> 2k) & 0x03030303 is the
+// dp4a operand for q8_1 word k. The per-16 sum of the activations (needed for the
+// -dmin*m term of the K-quant, and for the -1 offset of Q2_0) is 4 dp4a against
+// 0x01010101 and is shared by the rows the lane holds.
+template <ggml_type type>
+static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked(
+        const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
+        float * __restrict__ y, const uint32_t ne0, const uint32_t ne1,
+        const int32_t * __restrict__ ids_src1, const int32_t * __restrict__ ids_dst,
+        const int32_t * __restrict__ expert_bounds, const uint32_t n_expert,
+        const size_t expert_stride, const uint32_t xs_id, const uint32_t dst_s1) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    constexpr bool IS_K = type == GGML_TYPE_Q2_K;
+    static_assert(IS_K || type == GGML_TYPE_Q2_0, "unsupported type");
+    GGML_UNUSED_VARS(ids_src1, ids_dst, expert_bounds, n_expert, expert_stride, xs_id, dst_s1);
+
+    constexpr int ROWS = 2;
+    const int wave = threadIdx.x >> 6;
+    const int lane = threadIdx.x & 63;
+    const int row0 = blockIdx.x * (ROWS * 4) + wave * ROWS;
+
+    const uint32_t qrow = (uint32_t) repack_q2_qrow(ne0); // quant-plane bytes per row
+    const uint32_t nu   = ne0 >> 4;                       // 16-weight chunks per row
+    const uint32_t n64  = nu >> 2;                       // 64-weight units per row
+
+    const uint8_t  * smp = wbase + (size_t) ne1 * qrow;
+    const uint32_t * ddp = reinterpret_cast<const uint32_t *>(smp + (size_t) ne1 * nu);
+    const uint16_t * d2p = reinterpret_cast<const uint16_t *>(smp);
+
+    float acc[ROWS] = {0.0f, 0.0f};
+
+    for (uint32_t u = lane; u < n64; u += 64) {
+        const block_q8_1 * xb = xq + 2 * u; // 64 weights = 2 q8_1 blocks
+        const float dx0 = __low2float(xb[0].ds);
+        const float dx1 = __low2float(xb[1].ds);
+
+        int s16[4];
+#pragma unroll
+        for (int m = 0; m < 4; m++) {
+            const int * xq32 = reinterpret_cast<const int *>(xb[m >> 1].qs) + 4 * (m & 1);
+            int sumi = 0;
+#pragma unroll
+            for (int j = 0; j < 4; j++) {
+                sumi = ggml_cuda_dp4a(0x01010101, xq32[j], sumi);
+            }
+            s16[m] = sumi;
+        }
+
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {
+            const uint32_t row = row0 + r;
+            if (row >= ne1) {
+                continue;
+            }
+            const uint4    wq = reinterpret_cast<const uint4 *>(wbase + (size_t) row * qrow)[u];
+            const uint32_t qa[4] = { wq.x, wq.y, wq.z, wq.w };
+
+            float dsc[4];
+            float deff[4];
+            if constexpr (IS_K) {
+                const uint32_t sm = *reinterpret_cast<const uint32_t *>(smp + (size_t) row * nu + 4 * u);
+                const uint32_t dd = ddp[(size_t) row * (ne0 >> 8) + (u >> 2)];
+                const uint16_t d_bits    = (uint16_t)(dd & 0xFFFF);
+                const uint16_t dmin_bits = (uint16_t)(dd >> 16);
+                const float d    = __half2float(*reinterpret_cast<const __half *>(&d_bits));
+                const float dmin = __half2float(*reinterpret_cast<const __half *>(&dmin_bits));
+#pragma unroll
+                for (int m = 0; m < 4; m++) {
+                    const uint32_t sc = (sm >> (8 * m)) & 0xFFu;
+                    dsc[m]  = d    * (float)(sc & 0x0Fu);
+                    deff[m] = dmin * (float)(sc >> 4);
+                }
+            } else {
+                const float d = __half2float(*reinterpret_cast<const __half *>(&d2p[(size_t) row * (ne0 >> 6) + u]));
+#pragma unroll
+                for (int m = 0; m < 4; m++) {
+                    dsc[m]  = d; // Q2_0: x = d*(q - 1), so scale and offset are both d
+                    deff[m] = d;
+                }
+            }
+
+#pragma unroll
+            for (int m = 0; m < 4; m++) {
+                const uint32_t q = qa[m];
+                const int * xq32 = reinterpret_cast<const int *>(xb[m >> 1].qs) + 4 * (m & 1);
+                const float dx = (m >> 1) == 0 ? dx0 : dx1;
+                int idot = 0;
+                idot = ggml_cuda_dp4a((int)( q        & 0x03030303u), xq32[0], idot);
+                idot = ggml_cuda_dp4a((int)((q >>  2) & 0x03030303u), xq32[1], idot);
+                idot = ggml_cuda_dp4a((int)((q >>  4) & 0x03030303u), xq32[2], idot);
+                idot = ggml_cuda_dp4a((int)((q >>  6) & 0x03030303u), xq32[3], idot);
+                acc[r] += dx * (dsc[m] * (float) idot - deff[m] * (float) s16[m]);
+            }
+        }
+    }
+
+#pragma unroll
+    for (int r = 0; r < ROWS; r++) {
+        const float a = warp_reduce_sum<64>(acc[r]);
+        if (lane == 0 && (row0 + r) < (int) ne1) {
+            y[row0 + r] = a;
+        }
+    }
+#else
+    GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, ids_src1, ids_dst, expert_bounds, n_expert, expert_stride, xs_id, dst_s1);
+    NO_DEVICE_CODE;
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+}
+
+// Spread 4 bits (b0..b3) to bit 4 of bytes 0..3 - positions the Q5_K
 // high bit above the dp4a nibble lanes.
 static __device__ __forceinline__ uint32_t repack_spread4(const uint32_t h) {
     return ((h & 1u) << 4) | ((h & 2u) << 11) | ((h & 4u) << 18) | ((h & 8u) << 25);
@@ -4458,6 +4682,174 @@ static __global__ void __launch_bounds__(256, HAS_IDS ? 2 : 3) mmq_gemm_q8_0_rep
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
+// int8 MMQ tile GEMM for the Q2 planes (prefill, and 9..16 columns which have no
+// batched matvec). Geometry as mmq_gemm_q4k_repacked: 256 threads as a 16x16 grid, a
+// BM = 64 row x BN = 16*TN token tile, BK = 4 chunks of 32 weights through LDS. The
+// 2-bit chunks are split into int8 once at the LDS staging step, so the inner loop is
+// the same 8 dp4a per 32 weights as the Q4_K kernel from half the HBM bytes.
+struct __align__(4) mmq_x8_q2 {
+    float   d;  // q8_1 block scale
+    float   s0; // d * sum of the first 16 int8 values
+    float   s1; // d * sum of the last 16 int8 values
+    int32_t qs[8];
+};
+
+template <ggml_type type, int TN_>
+static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
+        const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
+        float * __restrict__ y, const uint32_t ne0, const uint32_t ne1,
+        const uint32_t n_tok, const uint32_t x_stride, const uint32_t dst_s1) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    constexpr bool IS_K = type == GGML_TYPE_Q2_K;
+    static_assert(IS_K || type == GGML_TYPE_Q2_0, "unsupported type");
+
+    const int t  = threadIdx.x;
+    const int tx = t & 15;
+    const int ty = t >> 4;
+    const uint32_t row0 = blockIdx.x * MMQ_RP_BM;
+    const uint32_t tok0 = blockIdx.y * (16 * TN_);
+
+    const uint32_t qrow = (uint32_t) repack_q2_qrow(ne0);
+    const uint32_t nu   = ne0 >> 4; // 16-weight chunks per row
+    const uint32_t nsub = ne0 >> 5; // 32-weight chunks per row
+    const uint32_t nsp  = ne0 >> 8; // superblocks per row (Q2_K)
+
+    const uint8_t  * smp = wbase + (size_t) ne1 * qrow;
+    const uint32_t * ddp = reinterpret_cast<const uint32_t *>(smp + (size_t) ne1 * nu);
+    const uint16_t * d2p = reinterpret_cast<const uint16_t *>(smp);
+
+    __shared__ int4       sW [MMQ_RP_BM][MMQ_RP_BK][2]; // 32 int8 weights per chunk
+    __shared__ float4     sWs[MMQ_RP_BM][MMQ_RP_BK];    // (dsc, deff) per 16 weights, both halves
+    __shared__ mmq_x8_q2  sX [(16 * TN_)][MMQ_RP_BK];
+
+    float acc[MMQ_RP_TM][TN_] = {};
+
+    constexpr int LDW = MMQ_RP_BM * MMQ_RP_BK / 256; // tile elems per thread
+
+    static_assert((16 * TN_) * MMQ_RP_BK <= 256, "sX staging assumes one slot per thread");
+    const int xlr = t / MMQ_RP_BK, xlk = t % MMQ_RP_BK;
+    const bool xstage = t < (16 * TN_) * MMQ_RP_BK;
+
+    for (uint32_t sb0 = 0; sb0 < nsub; sb0 += MMQ_RP_BK) {
+#pragma unroll
+        for (int i = 0; i < LDW; i++) {
+            const int e  = t + i * 256;
+            const int lr = e / MMQ_RP_BK, lk = e % MMQ_RP_BK;
+            const uint32_t wrow = row0 + lr;
+            const uint32_t sb   = sb0 + lk;
+            if (wrow < ne1 && sb < nsub) {
+                const uint2 w2 = *reinterpret_cast<const uint2 *>(wbase + (size_t) wrow * qrow + (size_t) sb * 8);
+                const uint32_t q[2] = { w2.x, w2.y };
+                float4 s;
+                if constexpr (IS_K) {
+                    const uint32_t smv = *reinterpret_cast<const uint16_t *>(smp + (size_t) wrow * nu + 2 * sb);
+                    const uint32_t dd  = ddp[(size_t) wrow * nsp + (sb >> 3)];
+                    const uint16_t d_bits    = (uint16_t)(dd & 0xFFFF);
+                    const uint16_t dmin_bits = (uint16_t)(dd >> 16);
+                    const float d    = __half2float(*reinterpret_cast<const __half *>(&d_bits));
+                    const float dmin = __half2float(*reinterpret_cast<const __half *>(&dmin_bits));
+                    s.x = d    * (float)( smv        & 0x0Fu);
+                    s.y = dmin * (float)((smv >> 4)  & 0x0Fu);
+                    s.z = d    * (float)((smv >> 8)  & 0x0Fu);
+                    s.w = dmin * (float)((smv >> 12) & 0x0Fu);
+                } else {
+                    const float d = __half2float(*reinterpret_cast<const __half *>(&d2p[(size_t) wrow * (ne0 >> 6) + (sb >> 1)]));
+                    s = make_float4(d, d, d, d);
+                }
+                sWs[lr][lk] = s;
+                int4 & lo = sW[lr][lk][0];
+                int4 & hi = sW[lr][lk][1];
+                lo.x = (int)( q[0]        & 0x03030303u);
+                lo.y = (int)((q[0] >>  2) & 0x03030303u);
+                lo.z = (int)((q[0] >>  4) & 0x03030303u);
+                lo.w = (int)((q[0] >>  6) & 0x03030303u);
+                hi.x = (int)( q[1]        & 0x03030303u);
+                hi.y = (int)((q[1] >>  2) & 0x03030303u);
+                hi.z = (int)((q[1] >>  4) & 0x03030303u);
+                hi.w = (int)((q[1] >>  6) & 0x03030303u);
+            } else {
+                sWs[lr][lk] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            }
+        }
+        if (xstage) {
+            const bool xval = tok0 + xlr < n_tok && sb0 + xlk < nsub;
+            mmq_x8_q2 & o = sX[xlr][xlk];
+            if (xval) {
+                const block_q8_1 & xb = xq[(size_t) (tok0 + xlr) * x_stride + sb0 + xlk];
+                const int * q32 = reinterpret_cast<const int *>(xb.qs);
+                o.d = __low2float(xb.ds);
+                int a0 = 0, a1 = 0;
+#pragma unroll
+                for (int j = 0; j < 4; j++) {
+                    a0 = ggml_cuda_dp4a(0x01010101, q32[j],     a0);
+                    a1 = ggml_cuda_dp4a(0x01010101, q32[j + 4], a1);
+                }
+                o.s0 = o.d * (float) a0;
+                o.s1 = o.d * (float) a1;
+#pragma unroll
+                for (int j = 0; j < 8; j++) {
+                    o.qs[j] = q32[j];
+                }
+            } else {
+                o.d = 0.0f; o.s0 = 0.0f; o.s1 = 0.0f;
+            }
+        }
+        __syncthreads();
+
+#pragma unroll
+        for (int kk = 0; kk < MMQ_RP_BK; kk++) {
+            int4  wq[MMQ_RP_TM][2];
+            float4 ws[MMQ_RP_TM];
+#pragma unroll
+            for (int r = 0; r < MMQ_RP_TM; r++) {
+                wq[r][0] = sW[ty + r * 16][kk][0];
+                wq[r][1] = sW[ty + r * 16][kk][1];
+                ws[r]    = sWs[ty + r * 16][kk];
+            }
+#pragma unroll
+            for (int n = 0; n < TN_; n++) {
+                const mmq_x8_q2 * xb = &sX[tx + n * 16][kk];
+                const float dx = xb->d;
+#pragma unroll
+                for (int r = 0; r < MMQ_RP_TM; r++) {
+                    int d0 = 0;
+                    int d1 = 0;
+                    d0 = ggml_cuda_dp4a(wq[r][0].x, xb->qs[0], d0);
+                    d0 = ggml_cuda_dp4a(wq[r][0].y, xb->qs[1], d0);
+                    d0 = ggml_cuda_dp4a(wq[r][0].z, xb->qs[2], d0);
+                    d0 = ggml_cuda_dp4a(wq[r][0].w, xb->qs[3], d0);
+                    d1 = ggml_cuda_dp4a(wq[r][1].x, xb->qs[4], d1);
+                    d1 = ggml_cuda_dp4a(wq[r][1].y, xb->qs[5], d1);
+                    d1 = ggml_cuda_dp4a(wq[r][1].z, xb->qs[6], d1);
+                    d1 = ggml_cuda_dp4a(wq[r][1].w, xb->qs[7], d1);
+                    acc[r][n] += dx * (ws[r].x * (float) d0 + ws[r].z * (float) d1)
+                               - (ws[r].y * xb->s0 + ws[r].w * xb->s1);
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int r = 0; r < MMQ_RP_TM; r++) {
+        const uint32_t row = row0 + ty + r * 16;
+        if (row >= ne1) {
+            continue;
+        }
+#pragma unroll
+        for (int n = 0; n < TN_; n++) {
+            const uint32_t tok = tok0 + tx + n * 16;
+            if (tok < n_tok) {
+                y[(size_t) tok * dst_s1 + row] = acc[r][n];
+            }
+        }
+    }
+#else
+    GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, n_tok, x_stride, dst_s1);
+    NO_DEVICE_CODE;
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+}
+
 // ---------------------------------------------------------------------
 // MUL_MAT dispatch
 // ---------------------------------------------------------------------
@@ -5520,6 +5912,16 @@ static void ggml_cuda_mul_mat_repacked_slice(ggml_backend_cuda_context & ctx,
                     const dim3 grid((ne01 + 7) / 8, 1, 1);
                     mul_mat_vec_nib_repacked<REPACK_NIB_IQ3S><<<grid, 256, 0, stream>>>(w, xq_j, dst_j, (uint32_t) ne00, (uint32_t) ne01);
                 } break;
+                case GGML_TYPE_Q2_K: {
+                    const dim3 grid((ne01 + 7) / 8, 1, 1);
+                    mul_mat_vec_q2_repacked<GGML_TYPE_Q2_K><<<grid, 256, 0, stream>>>(
+                        w, xq_j, dst_j, (uint32_t) ne00, (uint32_t) ne01, nullptr, nullptr, nullptr, 0, 0, 0, 0);
+                } break;
+                case GGML_TYPE_Q2_0: {
+                    const dim3 grid((ne01 + 7) / 8, 1, 1);
+                    mul_mat_vec_q2_repacked<GGML_TYPE_Q2_0><<<grid, 256, 0, stream>>>(
+                        w, xq_j, dst_j, (uint32_t) ne00, (uint32_t) ne01, nullptr, nullptr, nullptr, 0, 0, 0, 0);
+                } break;
                 case GGML_TYPE_Q8_0: {
                     // K=320 flat: every lane loads useful bytes (seg leaves 6/16 idle)
                     if (ne00 == 320) {
@@ -5642,6 +6044,14 @@ static void ggml_cuda_mul_mat_repacked_slice(ggml_backend_cuda_context & ctx,
                 break;
             case GGML_TYPE_Q4_0:
                 mmq_gemm_nib_repacked<REPACK_NIB_Q4_0, TN><<<grid, 256, 0, stream>>>(
+                    w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, (uint32_t) ne11, (uint32_t) x_stride, (uint32_t) ne01);
+                break;
+            case GGML_TYPE_Q2_K:
+                mmq_gemm_q2_repacked<GGML_TYPE_Q2_K, TN><<<grid, 256, 0, stream>>>(
+                    w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, (uint32_t) ne11, (uint32_t) x_stride, (uint32_t) ne01);
+                break;
+            case GGML_TYPE_Q2_0:
+                mmq_gemm_q2_repacked<GGML_TYPE_Q2_0, TN><<<grid, 256, 0, stream>>>(
                     w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, (uint32_t) ne11, (uint32_t) x_stride, (uint32_t) ne01);
                 break;
             case GGML_TYPE_IQ4_NL:
@@ -6453,6 +6863,8 @@ static void ggml_backend_cuda_repack_buffer_set_tensor(
             case GGML_TYPE_Q5_1: repack_q5_1_host((const block_q5_1 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q8_0: repack_q8_0_host((const block_q8_0 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q4_0: repack_q4_0_host((const block_q4_0 *) src_e, dst_e, ne0, ne1); break;
+            case GGML_TYPE_Q2_K: repack_q2k_host((const block_q2_K *) src_e, dst_e, ne0, ne1); break;
+            case GGML_TYPE_Q2_0: repack_q2_0_host((const block_q2_0 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_BF16: repack_bf16_as_f16_host((const ggml_bf16_t *) src_e, (ggml_fp16_t *) dst_e, ne0 * ne1); break;
             default:             GGML_ABORT("unsupported repack type");
         }
