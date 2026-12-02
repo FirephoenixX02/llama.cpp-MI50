@@ -9,15 +9,48 @@
 |-------|-------|
 | **Fork repo** | `https://github.com/FirephoenixX02/llama.cpp-MI50` |
 | **Upstream** | `https://github.com/ggml-org/llama.cpp` |
-| **Fork branch (published)** | `origin/gfx906/mi50-optimization` at the pre-2026-11-08 tip (old base, 790 behind this branch); the rebased branch is local only and needs a force-push |
-| **Local branch** | `gfx906/mi50-optimization` rebased onto `master` = `616c931e4` (2026-11-30), 118 commits ahead, clean |
+| **Fork branch (published)** | `origin/gfx906/mi50-optimization` at `d637b199c` (2026-12-02), in sync with local; the branch was force-pushed after the 2026-11-30 rebase |
+| **Local branch** | `gfx906/mi50-optimization` rebased onto `master` = `616c931e4` (2026-11-30), 127 commits ahead, clean |
 | **Base / merge-base** | `616c931e4` - `ggml : add HRX backend (experimental, TinyStories-15M) (#32700)` |
 | **Base date** | 2026-11-30 |
-| **Commits ahead of base** | 118 on `HEAD` (`git rev-list --count 616c931e4..HEAD`) |
-| **Last doc update** | 2026-11-30 (batched decode 1..12 requests on the 0.8B and the 4B Q8_0 added to the benchmark section), 2026-11-30 (baseline re-measured against `616c931e4`: 9B +27.2% pp512 / +28.7% tg128, 0.8B BF16 +50.2% / +4.9%, Spark 4B Q8_0 +34.9% / +9.3%, see "Benchmark vs upstream master (2026-11-30)"; README carries the same table), 2026-11-30 (rebase onto `616c931e4`, 672 upstream commits; conflict resolutions and the dispatch adaptations in "Rebase 2026-11-30" below; build + op-tests + PPL + bench re-validated), 2026-11-23 (FATTN `kv_rows` in the GCN tile and vector kernels: SWA layers walk only the window list, multi-sequence ubatches get per-slice lists, see "FATTN kv_rows on the GCN kernels"), 2026-11-21 (memory rollback fixes ported from furnace `f654124d8` + `9bdf9fb00`, see "Memory rollback snapshot fixes"; no new generic perf in furnace since 2026-11-01 - tail is QSA sparse-decode streams, server, memory-rollback correctness), 2026-11-09 (HIP fast-math flags: compile/IR/ISA + op-tests 288/288 + same-host A/B, neutral on bench models; GCN F32 GEMM chunk-`ldc` fix; fattn-tile GQA-limit experiment (default reverted to grouped, env variant); chunked GDN prefill (mx iacopPBK PR #2) measured +67% op-level at qwen35 pp4096 and rejected, kept as a doc finding; attention audit refreshed; GDN gate fusion, fused conv step and the q/k norm-pair fusion ported + validated (see "GDN Gate Fusion", "Fused Recurrent Conv Step", "GDN q/k Norm-Pair Fusion"), committed through the norm-pair entry), 2026-11-08 (rebase onto `a691b2345`; MMID tile-spec adaptation + per-chunk HIP graph guard, see "Rebase 2026-11-08" below; all branch SHAs rewritten; + FATTN quantized-KV decode GQA-gap measured on the Pro VII, see "FATTN Decode Attention" below; grouped-VEC candidate built + measured (2-3x worse at every depth) + reverted same day, tree matches `f518082a3`) |
+| **Commits ahead of base** | 127 on `HEAD` (`git rev-list --count 616c931e4..HEAD`) |
+| **Last doc update** | 2026-12-02, see [Update Log](#update-log) |
 | **Upstream `origin/master`** | `616c931e4` (2026-11-30) - rebase done, see "Rebase 2026-11-30" below |
 | **Backup** | `backup/mi50-pre-rebase-20261130` at `b47b1cb38` (pre-rebase HEAD), plus `backup/mi50-pre-rebase-20261108` at `270fc1275` and `backup/mi50-pre-rebase-20261018` at `87f850290` |
 | **Donor** | `furnace/gfx906-perf` at `fc353a5ac` (2026-10-04, sixvolts) - 11 single-GPU generic opts ported, GDN/qwen4exp/server/tests-only excluded; round 2 at `4f30c1bda` (2026-11-01) - LDS rows, deterministic top-k, per-type switches, M-RoPE fusion (see below) |
+
+### Update Log
+
+Newest first. Detail for each entry is in the section named after it.
+
+- **2026-12-02** - Q2_0/Q2_K repack on GCN, its two matvec follow-ups and the repack graph-capture
+  fix (`411832eda`..`d637b199c`): inventory rows 123-127 and "Q2_0 / Q2_K Repack on GCN". The int4
+  dot product (`v_dot8_i32_i4`) is 2.05x `dp4a` in registers but only +23% on the Q2 GEMM, +25% on
+  pp512, and needs 4-bit activations: measured and not taken, see "int4 Dot Product for the Q2 GEMM".
+  Ten decode/prefill attempts measured zero or negative, listed in "Decode and Prefill: measured and
+  rejected" together with the two bench-harness traps that made earlier numbers wrong.
+- **2026-11-30** - rebase onto `616c931e4`, baseline re-measured against it (9B +27.2% pp512 /
+  +28.7% tg128, 0.8B BF16 +50.2% / +4.9%, Spark 4B Q8_0 +34.9% / +9.3%), batched decode 1..12
+  requests on the 0.8B and the 4B, README rewritten as a fork-first page. See "Benchmark vs upstream
+  master (2026-11-30)" and "Rebase 2026-11-30".
+- **2026-11-23** - FATTN `kv_rows` on the GCN tile and vector kernels: SWA layers walk only the
+  window list, multi-sequence ubatches get per-slice lists. See "FATTN kv_rows on the GCN kernels".
+- **2026-11-21** - memory rollback snapshot fixes ported from furnace `f654124d8` + `9bdf9fb00`.
+  See "Memory rollback snapshot fixes". No new generic perf in furnace since 2026-11-01: its tail is
+  QSA sparse decode, server and memory-rollback correctness.
+- **2026-11-09** - HIP fast-math flags (compile/IR/ISA + op-tests 288/288, neutral on the bench
+  models), GCN F32 GEMM chunk-`ldc` fix, GDN gate fusion, fused conv step, GDN q/k norm-pair fusion,
+  fattn-tile GQA-limit experiment (default stays grouped) and chunked GDN prefill (measured +67% at
+  the op level, rejected).
+- **2026-11-08** - rebase onto `a691b2345`, MMID tile-spec adaptation, per-chunk HIP graph guard,
+  FATTN quantized-KV decode GQA gap measured. See "Rebase 2026-11-08" and "FATTN Decode Attention".
+- **2026-10-19** - rebase onto `7951f601e`, F32 GEMM default flipped to hipblas on ROCm 7.2.4. See
+  "Baselines before 2026-11-30".
+- **2026-10-05** - furnace round-1 ports (11 single-GPU generic opts).
+- **2026-09-13** - milpster port batch: native `q8_0` FATTN tile, FATTN mask fix, HIP graph kernel
+  guard, Vega20 MMQ rows.
+- **2026-09-10** - turbo ports: `add-id` vec4, `rope_yarn` fast transcendentals, `vecdotq` fast
+  `b1/b2` memcpy + MXFP4 `v_perm`; MMQ config work for the 64 KiB LDS budget.
 
 ### How to refresh this snapshot
 
@@ -49,11 +82,24 @@ All changes target **gfx906 (MI50/Radeon VII) on ROCm/HIP**. Goal: make this GCN
 
 Key pillars:
 
-1. **GCN weight-repack buffer type** (`GGML_CUDA_REPACK=1`) - transforms weights at upload into a 3-plane layout (nibbles/scales/superblock) the decode matvec streams fully coalesced (~58% -> ~89% HBM bandwidth on matvec).
+1. **GCN weight-repack buffer type** (`GGML_CUDA_REPACK=1`) - transforms weights at upload into a plane layout (nibbles/scales/superblock, a 2-bit payload plus its scales and `d` planes for Q2_0/Q2_K) the decode matvec streams fully coalesced (~58% -> ~89% HBM bandwidth on matvec).
 2. **Repacked MMQ GEMM for prefill** - 2D-tiled dp4a GEMM consuming repacked planes directly.
-3. **Multi-quant + broadcast + MoE extensions** - Q5_K/Q6_K/Q8_0/Q3_K in repacked path, 2D weight x 3D activation broadcast (GDN hybrid), 3D MUL_MAT_ID / expert-stack.
+3. **Multi-quant + broadcast + MoE extensions** - Q5_K/Q6_K/Q8_0/Q3_K/Q2_0/Q2_K in the repacked path, 2D weight x 3D activation broadcast (GDN hybrid), 3D MUL_MAT_ID / expert-stack.
 4. **Concurrent-decode batching** - batched `ncols` matvecs and MoE per-token loops so 2-8 slots scale.
 5. **GCN-specific correctness + micro-opts** - DPP warp reductions, `solve_tri` fix, GCN `supports_op` gate fix (FILL/TRI/DIAG), per-op profiler, ssm-conv / async memcpy / FATTN mask / HIP graph kernel guard / `J_max` padding fixes, Vega20 MMQ tuning (`Q6_K` `I=64 occ2`), native `q8_0` FATTN tile (shadow skip, `GGML_CUDA_FATTN_PATH`), FATTN `kv_rows` on the tile and vector kernels (SWA window lists, per-slice lists).
+
+Known limits, measured (2026-12-02, Ternary-Bonsai-2.5-27B Q2_0, Pro VII, `-ctk q8_0 -ctv q8_0`):
+
+- **Decode** is HBM2-bound: 7.36 GiB of weights per token at 51.9 t/s is ~408 GB/s average, and the
+  Q2_0 matvec that streams them runs at ~534 GB/s in situ (~64% of the ~830 GB/s practical rate).
+  It is not instruction-, issue- or occupancy-bound (10 waves/SIMD, 46 VGPR, no spills, dp4a pipe at
+  ~14%), and five structural attempts to move it measured 0 or negative.
+- **Prefill** is at 13.3 TFLOPS = 25% of the `dp4a` pipe, but also only 31% of the 21.75 T-MAC/s that
+  a register-only `sdot4` loop reaches, so most of the time is feeding and stalls rather than dots.
+  Tile shape, occupancy, LDS bytes and pipelining were each swept or attempted and none moved it.
+- **int4 (`v_dot8_i32_i4`)** is the only 2x the hardware offers (44.6 vs 21.8 T-MAC/s in registers);
+  it converts to +25% on the GEMM because of the point above, and needs 4-bit activations. See
+  "int4 Dot Product for the Q2 GEMM".
 
 ---
 
@@ -179,6 +225,15 @@ Key pillars:
 | 116 | `03f28111c` | 2026-11-27 | `ggml/cuda: bench-swept gfx906 MMQ tile config, one GCN config table` | Perf / MMQ | fork-original |
 | 117 | `93851f34d` | 2026-11-29 | `ggml/cuda: resweep gfx906 MMQ J=64 rows over all quant types` | Perf / MMQ | fork-original |
 | 118 | `5d8d1f17e` | 2026-11-30 | `ggml/cuda: fix the rebase onto 616c931e4` | Fix / Rebase | fork-original (rebase adaptation) |
+| 119 | `572155301` | 2026-11-30 | `docs: update FORK_TRACKING for the rebase onto 616c931e4` | Docs | fork-original |
+| 120 | `ad1619b0f` | 2026-11-30 | `docs: add the fork section to the README, re-measure against 616c931e4` | Docs / Benchmark | fork-original |
+| 121 | `f4a05aae1` | 2026-11-30 | `docs: rewrite the README header as a fork-first page` | Docs | fork-original |
+| 122 | `0705fac2f` | 2026-11-30 | `docs: add the batched decode numbers to FORK_TRACKING` | Docs / Benchmark | fork-original |
+| 123 | `7ece4ca5b` | 2026-12-01 | `llama : keep f32 hadamard rotations off the weight buffer type` | Fix / Repack + Hadamard | fork-original (a model with `prism.hadamard` metadata and repacked weights, Ternary-Bonsai Q2_0, aborted in `set_tensor` at load) |
+| 124 | `411832eda` | 2026-12-01 | `ggml/cuda: repack Q2_0 and Q2_K weights on GCN` | Feature / Repack (2-bit) | fork-original, see "Q2_0 / Q2_K Repack on GCN" |
+| 125 | `56481b03d` | 2026-12-01 | `ggml/cuda: drop the per-half sums from the Q2_0 matvec` | Perf / Repack (decode) | fork-original (Q2_0 stores `d*(q-1)`, so `ds.y` carries the whole block sum; Q2_K keeps its 4 `dp4a` per 16 weights) |
+| 126 | `55f099a79` | 2026-12-01 | `ggml/cuda: split a Q2 row over fewer lanes so a wave covers more rows` | Perf / Repack (decode) | fork-original (per-lane work, not layout or lane utilization, is the limiter at K=4096..5120) |
+| 127 | `d637b199c` | 2026-12-02 | `ggml/cuda: do not grow the repack xq slots while capturing` | Fix / Repack + HIP graphs | fork-original (capture pass fills the xq ring in a different order, so a slot could need `cudaMalloc` while capturing) |
 
 > `git log --reverse --oneline origin/master..HEAD` reproduces this order (regenerated 2026-11-30: all SHAs
 > were rewritten by the rebase onto `616c931e4`). Furnace ports keep original `Author: sixvolts <rigel@sixvolts.org>` and `Co-Authored-By: Claude` trailers via cherry-pick; manual guards (`51d1cf038`, `4e78727bc`) credit the furnace source commit in the body.
@@ -189,7 +244,7 @@ Key pillars:
 
 ## File-level Impact (vs `616c931e4`)
 
-Raw: 50 files, 18943 insertions(+), 204 deletions(-) vs `origin/master` (2026-11-30; full
+Raw: 51 files, 19711 insertions(+), 207 deletions(-) vs `origin/master` (2026-11-30; full
 per-file listing via `git diff --stat origin/master..HEAD`). The 11 furnace ports that were
 uncommitted on 2026-10-05 are a single commit in the pre-rebase history.
 
@@ -200,21 +255,19 @@ is gone), `fattn-tile.cuh` +503/-36 and `norm.cu` +410 (native q8_0/q4_0 tile, k
 norm-pair and conv-step kernels). `tests/test-backend-ops.cpp` +87 carries the kv_rows, M-RoPE and
 SIGMOID_MUL_ADD cases.
 
-Since 2026-11-05: the BF16 repack WIP landed as `d2685bff2` (`repack-gcn.cu` 6383 -> 6596,
-`ggml-cuda.cu` relabel + guard), the MoE weighted-reduction guard is `5a2255fcc`
-(`ggml-cuda.cu` -> 1177), and `2aa788490` adds the ISA notes and the audit tool. `ffc7e39c1`
-then restructures the `lds_nc` Q8_0 kernel (column groups of 4 for NC 6..8, repack-gcn.cu
-6596 -> 6610) and slims the fused `rms_norm_mul_rope` kernel args (rope.cu 75 -> 129 stat
-lines, i32 strides + plain mul-modulo).
+Recent file movement is in the commit inventory above; this table is a snapshot of the current
+shape. The three largest fork files are `repack-gcn.cu` (+7139, the repacked matvec/MMQ/MoE and
+broadcast machinery plus the Q2_0/Q2_K planes), `bench/mmq/*` (+7700 of sweep drivers, CSVs and
+results) and `FORK_TRACKING.md` (this doc).
 
 ### What each file does
 
 | File | Lines | Role in fork |
 |------|-------|--------------|
-| `ggml/src/ggml-cuda/repack-gcn.cu` | +6647 (new) | Entire repacked matvec/MMQ + MoE + broadcast machinery + Q5_1/Q4_0/IQ repack + BF16-as-f16 upload; `lds_nc` column groups of 4 for NC 6..8 (`ffc7e39c1`). ~90% of fork delta. |
+| `ggml/src/ggml-cuda/repack-gcn.cu` | +7139 (new) | Entire repacked matvec/MMQ + MoE + broadcast machinery, Q5_1/Q4_0/IQ repack, BF16-as-f16 upload, Q2_0/Q2_K planes and their matvec/GEMM, the `xq` activation ring; `lds_nc` column groups of 4 for NC 6..8. ~90% of fork delta. |
 | `ggml/src/ggml-cuda/repack-gcn.cuh` | +85 (new) | Public API for repack buffer type and `ggml_cuda_mul_mat_*_repacked`. |
 | `ggml/src/ggml-cuda/mmq-config-gcn.cuh` | upstream +62 | Upstream GCN rows (occupancy 2, per-J `I`), plus a gfx906 block with bench-swept rows per type (`Q4_0 256/2/64`, `Q8_0 256/2/64`, `Q4_K 256/2/128`, `Q5_K 512/3/64`, `Q6_K 256/3/64`). Replaces `mmq-config-vega.cuh`, whose `256/1/128` rows were an unbenchmarked RDNA2 port. |
-| `ggml/src/ggml-cuda/ggml-cuda.cu` | +1177 | Repack buft hook + `mi50_force_link` + `FATTN`/`MMQ`/`REPACK` dispatch; `GFXPROF`, `set_device` fix (#21140), `Global` graph capture, HIP `kernel_funcs` graph guard (`2b620d7b9`); furnace ports: plain-FMA/skinny/register-blocked F32 GEMM, F32 row matvecs + multi-nc, transpose dispatch, shared-expert fusion + guards, GLU re-enable; MoE weighted-reduction walk bounds + zero-token alloc deps (`5a2255fcc`, ported from mx-llama.cpp); bf16 -> f16 relabel (`d2685bff2`). |
+| `ggml/src/ggml-cuda/ggml-cuda.cu` | +990/-14 | Repack buft hook + `mi50_force_link` + `FATTN`/`MMQ`/`REPACK` dispatch; `GFXPROF`, `set_device` fix (#21140), `Global` graph capture, HIP `kernel_funcs` graph guard (`2b620d7b9`); furnace ports: plain-FMA/skinny/register-blocked F32 GEMM, F32 row matvecs + multi-nc, transpose dispatch, shared-expert fusion + guards, GLU re-enable; MoE weighted-reduction walk bounds + zero-token alloc deps (`5a2255fcc`, ported from mx-llama.cpp); bf16 -> f16 relabel (`d2685bff2`). |
 | `ggml/src/ggml-cuda/common.cuh` | +124 | `GCN` DPP lane-transfer helpers + `warp_reduce_max` (the sum path is upstream `#32215` now), `V_DOT2` gating, `MATRIX_ROW_PADDING`, `CC_GCN`/`VEGA20`, `W64`, repack route/xq cache structs. The graph structs moved to `graph.cuh`. |
 | `ggml/src/ggml-cuda/norm.cu` | +410 | `GCN` `RMSNorm` `float4` 4× `vec` (`tid*4`), `block_reduce` DPP, `rsqrtf` — `elementwise_v2.hip:62` port + `rms_norm_f32_gfx906_fused<256/1024>` `fused RMSNorm+MUL(+ADD)` `1` launch vs `2` (`2817c3c0d`). |
 | `ggml/src/ggml-cuda/add-id.cu` | +106/-11 | Turbo `float4` `vec4` + `contiguous` fast paths for `MoE` `ADD_ID` (`ne0%4` aligned). |
@@ -231,7 +284,7 @@ lines, i32 strides + plain mul-modulo).
 | `ggml/src/ggml-cuda/concat.cu` | +78 | Tiled `dim-0` transpose path from furnace `19822e03a` (sixvolts + Claude Opus 5.5). |
 | `ggml/src/ggml-cuda/getrows.cu` | +49 | Short-row packing from furnace `596c95b54` (sixvolts + Claude Opus 5.5). |
 | `ggml/src/ggml-cuda/top-k.cu` | +33/-13 | Radix-select bin search from furnace `47e140b4d` (sixvolts + Claude Opus 5.5) + the partial-sum histogram unroll. The deterministic column-order gather was dropped on 2026-11-30: upstream `#31084` does the same. |
-| `ggml/src/ggml-cuda/topk-moe.cu` | +203/-12 | Parallel rank selection for 256/512 experts + DPP argmax moves from furnace (`0a2860296`), adapted to the physical warp size (`topk_moe_argmax_reduce<32|64>`). |
+| `ggml/src/ggml-cuda/topk-moe.cu` | +203/-12 | Parallel rank selection for 256/512 experts + DPP argmax moves from furnace (`0a2860296`), adapted to the physical warp size (`topk_moe_argmax_reduce<32\|64>`). |
 | `ggml/src/ggml-cuda/unary.cu` / `unary.cuh` | +21/+4 | `sigmoid_mul_add` kernel for shared-expert fusion from furnace `efdceeee4` (sixvolts + Claude Opus 5.5). |
 | `ggml/src/ggml-cuda/fusion.cu` | +231/-7 | The fork fusion hooks, moved here when upstream split them out of `ggml-cuda.cu` (`#33087`): repacked gate/up/GLU (incl. the re-enable), shared-expert gate tail, residual ADD -> RMS_NORM -> MUL, MoE down-projection + weighted reduction, GDN gate ADD -> UNARY -> MUL + beta SIGMOID, conv step, fused GDN q/k norm pair, Q8_0/F32 multi-matvec. |
 | `ggml/src/ggml-cuda/fusion.cuh` | +3 | Declaration of `ggml_cuda_try_fuse_f32_multi` (the F32 multi-matvec entry point lives in `ggml-cuda.cu`, a `__global__` cannot cross translation units). |
@@ -240,30 +293,32 @@ lines, i32 strides + plain mul-modulo).
 | `ggml/src/ggml-cuda/ssm-conv.cuh` | +11 | Fused conv step / gather elision / `is_view_or_noop` export declarations. |
 | `ggml/src/ggml-cuda/gfx906-mi50-opts.cuh` | +233 (new) | MI50 single-GPU GCN opts: RMSNorm vec4, dual 4x, GEMV v8, FA v3. |
 | `ggml/src/ggml-hip/CMakeLists.txt` | +10 | GCN repack build switches. |
-| `bench/mmq/*` | +5786 (new) | Static residency + timing sweep drivers and their results (`RESULTS.md`), the source of the gfx906 MMQ rows. |
+| `bench/mmq/*` | +7700 (new) | Static residency + timing sweep drivers and their results (`RESULTS.md`), the source of the gfx906 MMQ rows. |
 | `ggml/src/ggml-cuda/mmq.cu` | +6/-4 | NVFP4 `y_scale` + `ids_dst` `+J_max` / `+128` padding for `J`-wide overread (`2b620d7b9`). |
 | `build-llamacpp-rocm.sh` | +25 (new) | ROCm 7.2.4 `HIPCXX` `GFX906` isolation (the inert `-D REPACK` lines dropped in `961362c5c`). |
 | `MI50_ISA_OPTIMIZATION_NOTES.md` | +490 (new) | gfx906 ISA digest: verified hardware config, hazard tables, dot/packed ops, applied register/LDS fixes and audit backlog (sections 0-12). |
 | `amdgcn-audit.py` | +191 (new) | Per-kernel VGPR/SGPR/LDS audit from HIP code-object metadata in the build objects (no ROCm tooling or GPU needed). |
-| `FORK_TRACKING.md` | +1122 (new) | This doc. |
+| `FORK_TRACKING.md` | +1324 (new) | This doc. |
 | `.gitignore` | +10 | `results.*` `rocprof` traces + `build-llamacpp-rocm.sh`. |
 | `src/llama-model.cpp` | +6/-4 | `make_gpu_buft_list` `extra_bufts` precedence + 2D→3D broadcast. |
 | `src/llama-batch.cpp` | +8/-3 | Skip the recurrent position scan when the batch positions are given. |
 | `src/llama-graph.cpp` / `.h` | +4/-10 | Recurrent-state input: the fork's `s_copy` plane carrying was reverted on 2026-11-30, upstream keeps the rollback snapshots in the state rows. |
 | `src/llama-memory-recurrent.cpp` / `.h` | +7 | Rollback-snapshot fixes (`seq_cp` pending rollback, `find_slot` cell move), reduced to upstream's layout. |
-| `tests/test-backend-ops.cpp` | +81/-6 | Substring `matches_filter`, furnace `512`-expert topk cases (`4a8dee414`), `SIGMOID_MUL_ADD` whole-graph cases, `kv_rows` FA cases (74: shuffled per-slice lists, padding, ALiBi) and the M-RoPE/IMRoPE `rope_dims` cases. Per-commit kernel tests dropped to keep diff small. |
+| `tests/test-backend-ops.cpp` | +87/-6 | Substring `matches_filter`, furnace `512`-expert topk cases (`4a8dee414`), `SIGMOID_MUL_ADD` whole-graph cases, `kv_rows` FA cases (74: shuffled per-slice lists, padding, ALiBi) and the M-RoPE/IMRoPE `rope_dims` cases. Per-commit kernel tests dropped to keep diff small. |
 
 ---
 
-## Detailed Change Log
+## Early Rounds: what each commit bought (2026-06..10)
 
-> The SHAs in this section are historical: they name the commits as they were when each section was
-> written and were rewritten by the 2026-10-19, 2026-11-08 and 2026-11-30 rebases. Use the commit
-> inventory above (or `git log --reverse --oneline 616c931e4..HEAD`) for current SHAs.
+> One row per early round, with the measured result. These SHAs are historical: they were rewritten by
+> the 2026-10-19, 2026-11-08 and 2026-11-30 rebases, so use the commit inventory above (or
+> `git log --reverse --oneline 616c931e4..HEAD`) for current ones.
 
 The 2026-06..09 rounds compressed to one row each; the commit bodies (`git show <sha>`) keep the
 full why/change/files text. Rounds from 2026-09-13 on have their own sections below (FATTN, furnace
-rounds 1-2, bf16 repack, ISA notes).
+rounds 1-2, bf16 repack, ISA notes). Two rows were pruned as superseded: the build-script repack
+defaults (`961362c5c` dropped them, runtime env took over) and the GCN FATTN MMA clamp (dead code on
+every fork base, see "FATTN Decode Attention").
 
 | # | SHA | Change | Result |
 |---|-----|--------|--------|
@@ -283,11 +338,9 @@ rounds 1-2, bf16 repack, ISA notes).
 | 14 | `7e274ffeb` | Fold per-sequence GDN `ssm_out` [d,1,n_seqs] into one ne11=n_seqs matvec; adds `REPACK_TRACE`/`REPACK_NOFOLD` | batched decode +3-6% |
 | 15 | `a62a93461` | Always set device before async memcpy (upstream #21140/#18313) | stale-device fix |
 | 16 | `e95f70b60` | Bound `ssm_conv_long_token_f32` staging read (upstream bug #20128) | spec-decode memfault fix |
-| 17 | `a06580527` | Build script repack defaults (dropped in `961362c5c`: runtime env took over) | - |
-| 18 | `8ed3854ef` | Vega20 MMQ config: new `mmq-config-vega.cuh`, occupancy 1, `I=128`, `launch_bounds(256,1)` | MMQ works on 64KB LDS |
-| 19 | `b143fd169` | FATTN MMA clamp nstages=1 / occupancy=1 for GCN (64KB LDS W64 dp4a) | killed (never-launched) mma-kernel spills; dropped 2026-11-08, see FATTN Decode Attention |
-| 20 | `0b8b50219` | Q2_0 MMQ config rows (fixes `J_best=0` abort), `Global` graph capture, substring `matches_filter` | MUL_MAT 1288/1288 OK |
-| 21 | `2b620d7b9` | Milpster port batch: native q8_0 FATTN tile + SW prefetch, FATTN mask `s31` fix, HIP graph kernel-func guard, MMQ `Q6_K I=64 occ2` + `J_max`/NVFP4 padding | see FATTN section below |
+| 17 | `8ed3854ef` | Vega20 MMQ config: `mmq-config-vega.cuh`, occupancy 1, `I=128`, `launch_bounds(256,1)` | MMQ fits the 64 KiB LDS; that table was later replaced by the bench-swept `mmq-config-gcn.cuh` (#116), so only the 64 KiB-occupancy lesson survives |
+| 18 | `0b8b50219` | Q2_0 MMQ config rows (fixes `J_best=0` abort), `Global` graph capture, substring `matches_filter` | MUL_MAT 1288/1288 OK |
+| 19 | `2b620d7b9` | Milpster port batch: native q8_0 FATTN tile + SW prefetch, FATTN mask `s31` fix, HIP graph kernel-func guard, MMQ `Q6_K I=64 occ2` + `J_max`/NVFP4 padding | see FATTN section below |
 
 ---
 
@@ -356,50 +409,36 @@ for the single-stream table was removed before this run.
 
 ---
 
-## Benchmark vs upstream master (2026-10-19)
+## Baselines before 2026-11-30
 
-`master` (`7951f601e`) was built in a separate worktree with the same ROCm flags
-(`-DGGML_HIP=ON -DGGML_HIP_GRAPHS=ON -DGPU_TARGETS=gfx906`, no repack) and compared on the
-same MI50. `llama-bench -ngl 99`, r=3-5, two rounds:
+Superseded by the table above; kept only for the numbers that are still referenced elsewhere.
 
-| Model | Test | master | fork | delta |
-|-------|------|--------|------|-------|
-| Qwen3.5-9B UD-Q4_K_XL | pp512 | 757.3 | 963.0 | **+27 %** |
-| Qwen3.5-9B UD-Q4_K_XL | tg128 | 65.1 | 83.2 | **+28 %** |
-| Qwen3.5-9B UD-Q4_K_XL | pp32 | 354.1 | 415.9 | +17 % |
-| Qwen3.5-9B UD-Q4_K_XL | tg16 | 65.2 | 80.1 | +23 % |
-| Qwen3.5-0.8B BF16 | pp512 | 4356.2 | 4767.3 | +9 % |
-| Qwen3.5-0.8B BF16 | tg128 | 183.8 | 190.4 | +4 % |
+- Against `7951f601e` (2026-10-19, `-ngl 99`, r=3-5): 9B UD-Q4_K_XL pp512 757.3 -> 963.0 (+27%),
+  tg128 65.1 -> 83.2 (+28%), pp32 +17%, tg16 +23%; 0.8B BF16 pp512 +9%, tg128 +4%. Those deltas came
+  from the repacked MMQ GEMM per type (`mul_mat_q` Q4_K 500.5 ms -> `mmq_gemm_q4k_repacked` 411.3 ms,
+  Q5_K 351.5 -> 245.4, Q6_K 132.2 -> 109.9 for a 512-token prefill).
+- Against `a691b2345` (2026-11-08, `-ngl 99 -p 512 -n 128 -r 3`): 9B 987.92 pp512 / 83.06 tg128. The
+  2026-11-30 table is not directly comparable to it (default flags differ), but the direction and
+  size of the deltas against the respective base are unchanged.
 
-The quantized win comes from the repacked MMQ kernels (`mul_mat_q` Q4_K 500.5 ms ->
-`mmq_gemm_q4k_repacked` 411.3 ms, Q5_K 351.5 -> 245.4 ms, Q6_K 132.2 -> 109.9 ms for a 512
-token prefill).
+### F32 GEMM: hipblas is the default (2026-10-19, still current)
 
-### F32 GEMM: hipblas is the default (2026-10-19)
-
-ROCm 7.1 shipped no gfx906 Tensile kernels, so the fork first replaced hipblas with its own GCN
-F32 GEMM; on ROCm 7.2.4 hipblas has them and wins. `rocprofv3` on the 0.8B BF16 prefill (same 366
-GEMM dispatches): hipblas/Tensile 138.1 ms vs fork `gcn_f32_gemm_tn_rb`/`_splitk`/`_skinny` 234.4 ms
-GPU time. 0.8B BF16 pp512: master 4356.2, fork hipblas default 4767.3, fork custom path 3347.3.
-For the quantized model the flip is neutral (9B pp512 963.0 vs 951.0, tg128 83.2 vs 80.3) and PPL
-is unchanged (`6.3304`, repack on). Custom path stays opt-in: `GGML_CUDA_GCN_F32_GEMM=1`.
-
----
+ROCm 7.1 shipped no gfx906 Tensile kernels, so the fork first replaced hipblas with its own GCN F32
+GEMM; on ROCm 7.2.4 hipblas has them and wins. `rocprofv3` on the 0.8B BF16 prefill (same 366 GEMM
+dispatches): hipblas/Tensile 138.1 ms vs fork `gcn_f32_gemm_tn_rb`/`_splitk`/`_skinny` 234.4 ms GPU
+time. 0.8B BF16 pp512: base 4356.2, fork with hipblas 4767.3, fork with the custom path 3347.3. For
+the quantized 9B the flip is neutral (pp512 963.0 vs 951.0, tg128 83.2 vs 80.3) and PPL is unchanged
+(`6.3304`, repack on). The custom path stays opt-in: `GGML_CUDA_GCN_F32_GEMM=1`.
 
 ## Rebase 2026-10-19 (onto upstream master `7951f601e`)
 
-The fork history carried two copies of the first 29 commits (pre-`rebase-test` set on `ec91ab5ad`,
-rebased set on `4364bf723`, joined by merge `f3d2967a5`); the tree was identical, so the redundant
-set (32 commits), both merges and the now-empty `d87a4cd04` were dropped and the branch rebuilt as
-`master` + 32 + 50 post-merge commits. Conflict resolutions (upstream side kept unless noted): GCN
-`rms_norm` kernels moved into the upstream `rms_norm_f32_dispatch`; fork `J_max` MMQ padding dropped
-(upstream `src1_q8_1_padding`/`J_best` supersedes, NVFP4 `y_scale +128` kept); `__vsub4` hunks
-dropped (upstream PR #29478); repack buft extended with the new `alloc_buffer_n`/`get_alloc_size_n`
-interface slots; upstream `should_use_mmvf` warp arg and `ggml_cuda_fusion_disabled()` wrap the
-re-added GCN blocks. The full conflict table is in the git history of this file (pre-trim revision);
-expected conflict files for the next rebase: see Rebase / Merge Checklist.
-
----
+History only; superseded by the 2026-11-08 and 2026-11-30 rebases. The fork history carried two
+copies of the first 29 commits (pre-`rebase-test` set on `ec91ab5ad`, rebased set on `4364bf723`,
+joined by merge `f3d2967a5`); the trees were identical, so the redundant set (32 commits), both
+merges and the empty `d87a4cd04` were dropped and the branch rebuilt as `master` + 32 + 50
+post-merge commits. Resolutions that still matter at the next rebase: GCN `rms_norm` kernels live
+inside upstream's `rms_norm_f32_dispatch`; the fork `J_max` MMQ padding and the `__vsub4` hunks are
+upstream's now; the repack buft implements upstream's `alloc_buffer_n`/`get_alloc_size_n` slots.
 
 ## Rebase 2026-11-08 (onto upstream master `a691b2345`)
 
@@ -528,16 +567,19 @@ Open follow-ups from this rebase:
 ## Correctness Notes
 
 - All repacked matvec/MMQ variants validated via `wikitext PPL` vs GEMM/canonical within noise (tokens in commit logs).
+- Q2_0/Q2_K (`411832eda`): PPL 11.0808 with `GGML_CUDA_REPACK_Q2_0=0` and with the repack, 3 chunks of
+  wikitext at `-c 512`, and 11.9104 at 8 chunks; `test-backend-ops -o MUL_MAT` covers the type. The
+  4-bit-activation variant of the GEMM was measured but not landed, see "int4 Dot Product for the Q2 GEMM".
 - `ub=1 PPL` checks: Q5_K/Q6_K, Q8_0 (5.07 vs 5.12), MoE ID paths, FATTN clamp (no PPL regression cited; LDS correctness - clamp kernels are unreachable on gfx906 at base `a691b2345`, see FATTN Decode Attention).
 - `n_tokens/ne11==1` paths collapse to original launch -> single-stream byte-unchanged for concurrent-decode batching commits.
-- Env gates for debugging without rebuild: `GGML_CUDA_REPACK`, `GGML_CUDA_REPACK_Q8_0`, `GGML_CUDA_REPACK_MOE`, `GGML_CUDA_REPACK_NO_MMQ`, `REPACK_TRACE`, `REPACK_NOFOLD`, `GFXPROF` (and `GFXPROF_NAMES`), `GGML_CUDA_FATTN_PATH` (`auto`/`force_convert`/`force_native` for the native `q8_0`/`q4_0` tile), `GGML_CUDA_FATTN_TILE_GQA`, `GGML_CUDA_NO_F32_MULTI`, `GGML_CUDA_NO_F32_ROWS`, `GGML_CUDA_TOPK_MOE_SERIAL`, `GGML_CUDA_NO_ADD_NORM_FUSION`, `GGML_CUDA_NO_ADD_UNARY_FUSION`, `GGML_CUDA_NO_NORM_PAIR_FUSION`, `GGML_CUDA_NO_CONV_STEP_FUSION`, `GGML_CUDA_DISABLE_FUSION`.
+- Env gates for debugging without rebuild: `GGML_CUDA_REPACK`, `GGML_CUDA_REPACK_Q2_0`, `GGML_CUDA_REPACK_Q2_K`, `GGML_CUDA_Q2_LPR`, `GGML_CUDA_Q2_ROWS`, `GGML_CUDA_REPACK_Q8_0`, `GGML_CUDA_REPACK_MOE`, `GGML_CUDA_REPACK_NO_MMQ`, `REPACK_TRACE`, `REPACK_NOFOLD`, `GFXPROF` (and `GFXPROF_NAMES`), `GGML_CUDA_FATTN_PATH` (`auto`/`force_convert`/`force_native` for the native `q8_0`/`q4_0` tile), `GGML_CUDA_FATTN_TILE_GQA`, `GGML_CUDA_NO_F32_MULTI`, `GGML_CUDA_NO_F32_ROWS`, `GGML_CUDA_TOPK_MOE_SERIAL`, `GGML_CUDA_NO_ADD_NORM_FUSION`, `GGML_CUDA_NO_ADD_UNARY_FUSION`, `GGML_CUDA_NO_NORM_PAIR_FUSION`, `GGML_CUDA_NO_CONV_STEP_FUSION`, `GGML_CUDA_DISABLE_FUSION`.
 - `test-backend-ops` on `gfx906` (`HIP` `ROCm 7.2.4`): after `Vega Q2_0` fix, `MUL_MAT` `1288/1288 OK` (`ROCm0`), `q2_0` `47/47`, `q4_K` `64/64`, `q5_K` `29/29`, `q6_K` `13/13`, `RMS_NORM` `51/51 OK` (fused + vectorized). Prior `J_best=0` abort blocked repack `Q4_K/Q5_K/Q6_K` coverage. `2b620d7b9` adds `mask s31` fix, `graph kernel guard` (MUL_MAT_ID quantize swap), `MMQ` `J_max`/`NVFP4` padding — no PPL delta, graph stable on spec-decode fan-out.
 - 2026-10-05 ports: full `build-llamacpp-rocm.sh` clean; `test-backend-ops -o MUL_MAT` / `-o RMS_NORM`
   / `-o TOPK` / `-o ADD` all `OK`; `llama-bench` Qwen3.5-9B UD-Q4_K_XL `-ngl 99 -p32 -n16` runs
   (`pp32 ~385`, `tg16 ~77`). No new `tests/` files (repo policy; furnace `test-repack-host`/
   `test-repack-bench` hunks skipped). The env gates these ports added are all in the Build &
   Runtime Flags table.
-- 2026-10-19 F32 GEMM default flip: `GGML_CUDA_GCN_F32_GEMM=1` re-enables the hand-written GCN F32 GEMM; by default hipblas handles F32 GEMM (faster on ROCm 7.2.4). PPL unchanged (`6.3304` on Qwen3.5-9B UD-Q4_K_XL, repack on); see "Benchmark vs upstream master".
+- 2026-10-19 F32 GEMM default flip: `GGML_CUDA_GCN_F32_GEMM=1` re-enables the hand-written GCN F32 GEMM; by default hipblas handles F32 GEMM (faster on ROCm 7.2.4). PPL unchanged (`6.3304` on Qwen3.5-9B UD-Q4_K_XL, repack on); see "Baselines before 2026-11-30".
 - 2026-10-19 rebase validation (1xMI50 gfx906, ROCm 7.2.4): full `build-llamacpp-rocm.sh` clean (no errors); `test-backend-ops -o MUL_MAT` `2450/2450 OK` on `ROCm0` (upstream grew the matrix since the last rebase), `-o RMS_NORM` / `-o TOPK` / `-o ADD` / `-o MUL_MAT_ID` / `-o FLASH_ATTN_EXT` / `-o GET_ROWS` / `-o UNARY` / `-o SOFT_MAX` all `OK`. `llama-bench` Qwen3.5-9B UD-Q4_K_XL `-ngl 99 -p 32 -n 16 -r 2`: `pp32 392.59 ± 63.02`, `tg16 78.82 ± 2.25` (pre-rebase reference: `pp32 ~385`, `tg16 ~77`). PPL (wikitext `wiki.test.raw`, 2 chunks, ctx 1024, Qwen3.5-9B UD-Q4_K_XL): repack on `4.3965 / 6.3304` vs `GGML_CUDA_REPACK=0` `4.4011 / 6.3036` (within noise). `GGML_CUDA_FATTN_PATH=force_convert` and `force_native` with `-ctk q8_0 -ctv q8_0`: identical `PPL 6.3199`.
 
 ---
@@ -561,6 +603,8 @@ Open follow-ups from this rebase:
 | `GGML_CUDA_NO_CONV_STEP_FUSION=1` / `NO_CONV_STEP_CONV=1` | unset (fusion on) | GDN conv-step fusion (gather + concat + tail CPYs + SSM_CONV-SILU) off; the second env disables only the SILU absorption. See Fused Recurrent Conv Step. |
 | `GGML_CUDA_NO_ADD_UNARY_FUSION=1` | unset (fusion on) | GDN gate ADD -> softplus -> MUL (+ folded SIGMOID) fusion off (ported furnace `50798f69b`). Bit-exact, +1.3% tg on the 9B. |
 | `GGML_CUDA_FATTN_TILE_GQA=1` | unset (always-grouped, pre-experiment behavior) | 2026-11-09 experiment, see the Tile GQA-Limit section: any set value enables the `gqa_limit = 16` shape (grouped up to 16 query tokens, ungrouped `ncols2 = 1` beyond, only where an ungrouped site exists: DV <= 256, DKQ not 192/320). Wins -12.5% FA while the KV window fits L2, loses +6% once it crosses; default stays grouped. |
+| `GGML_CUDA_REPACK_Q2_0` / `_Q2_K` | ON for GCN since `411832eda` (`0` opts out) | 2-bit repack: payload stays at 2 bits, planes split into quant + `d` (Q2_0) or quant + `sc\\|m` + `d\\|dmin` (Q2_K). Decode-only win (tg128 +67.7% on Ternary-Bonsai 27B Q2_0), prefill is at parity with the stock path |
+| `GGML_CUDA_Q2_LPR` / `GGML_CUDA_Q2_ROWS` | auto (`32`/`16`/`64` by row length) / `2` | Q2 matvec lanes per row and rows per lane; `LPR=32` with `ROWS=2` is the model-level best (`55f099a79`, `56481b03d`) |
 | `GGML_CUDA_REPACK_Q4_0=1` / `GGML_CUDA_REPACK_IQ=1` | ON (0 opts out) | Q4_0 / IQ4_NL / IQ4_XS / IQ3_S repack, 2D weights only (`7f70fff53` port) |
 | `GGML_CUDA_Q3K_RELABEL=1` | ON (0 keeps 3-bit kernels) | Q3_K stored/computed as Q6_K planes (exact) |
 | `GGML_CUDA_NO_MMQ_NARROW=1` | unset | Restore 64-wide MMQ token tile for <=48 columns |
@@ -634,11 +678,11 @@ Build via: `./build-llamacpp-rocm.sh` (requires `/opt/rocm-7.2.4`).
 ```
 upstream/master (ggml-org)  ──────────────────────►  616c931e4  (2026-11-30, current base)
 origin/master (this repo)      ──────────────────────►  616c931e4  (synced, no fork commits)
-origin/gfx906/mi50-optimization  ─── old base ──► pre-2026-11-08 tip  (published; needs a force-push)
+origin/gfx906/mi50-optimization  ─── 616c931e4 ──► d637b199c  (published, in sync, force-pushed 2026-11-30)
 backup/mi50-pre-rebase-20261018  ─── 4364bf723 ──► 87f850290  (older pre-rebase backup)
 backup/mi50-pre-rebase-20261108  ─── 7951f601e ──► 270fc1275  (tip before the 2026-11-08 rebase)
 backup/mi50-pre-rebase-20261130  ─── a691b2345 ──► b47b1cb38  (tip before the 2026-11-30 rebase)
-local gfx906/mi50-optimization   ─── 616c931e4 ──► 118 commits
+local gfx906/mi50-optimization   ─── 616c931e4 ──► 127 commits
 ```
 
 ---
@@ -1314,11 +1358,223 @@ Side findings:
   ~13% of peak - roughly 2.3x headroom. Open item: better tiled prefill attention geometry, or
   leave if prefill share benchmarks smaller on the main bench models.
 
+## Q2_0 / Q2_K Repack on GCN (2026-12-01, committed `411832eda`..`55f099a79`)
+
+The 2-bit types stream 0.28 B per weight, so a Q2_0 model is limited by its block layout long before
+it is limited by ALU. Until this round they had no repack path: they ran the generic `mmvq` matvec
+(whose `vec_dot_q2_0_q8_1` builds a `v_perm_b32` index vector per group, ~5-10 ALU per `dp4a`) and
+the stock MMQ GEMM. The repack keeps the payload at 2 bits and only fixes the layout and the planes.
+
+Layout (`repack_q2_qrow` / `repack_q2_pad`, `repack-gcn.cu:34-66`):
+
+```
+one u32 per 16-weight chunk, byte j and 2-bit field k hold weight 4k+j,
+so (w >> 2k) & 0x03030303 is already the dp4a operand of q8_1 word k
+  Q2_0 planes per row: quant plane (K/4 B, +16 B when K/4 is a power of two), then fp16 d per 64 weights
+  Q2_K planes per row: the same quant plane, then sc|m per 16 weights, then fp16 d|dmin per 256 weights
+same bytes per weight as the file
+```
+
+Two points that made this worth doing rather than relabelling onto the Q4_K planes: the activation
+stays in its natural order, so the 2-bit fields can be the dp4a operands directly; and a
+byte- or nibble-per-weight plane would read exactly what the Q4_K repack reads and gain nothing.
+
+Kernels mirror the Q4_K ones so the request shape is unchanged: `mul_mat_vec_q2_repacked` (a lane
+owns a 64-weight unit, `LPR` lanes split a row, `ROWS` rows share one activation read) and
+`mmq_gemm_q2_repacked` (the 64x64x4 tile GEMM, staging int8 in LDS).
+
+Measured, `Ternary-Bonsai-2.5-27B Q2_0`, `-ctk q8_0 -ctv q8_0`, Pro VII:
+
+| test | stock generic path | repack | delta |
+|---|---|---|---|
+| tg128 | 30.93 t/s | **51.88 t/s** | +67.7% |
+| pp512 | 255.52 / 251.06 t/s | 253.87 / 252.73 t/s | parity (noise) |
+| PPL, wikitext | 11.0808 (3 chunks, `GGML_CUDA_REPACK_Q2_0=0`) | 11.0808 (3 chunks) / 11.9104 (8 chunks) | identical |
+
+So the 2-bit repack is a decode win only: prefill is compute-bound and both paths land at the same
+~13.3 TFLOPS, which later turned out to be the ceiling of this GEMM shape on this card (see below).
+
+Two follow-ups landed with it:
+
+- `56481b03d`: Q2_0 stores `x = d*(q-1)`, so its offset is the sum of a whole 32-weight `q8_1`
+  block, which `ds.y` already carries; the four `dp4a` against `0x01010101` that Q2_K needs per
+  16-weight half are dropped. Rows per lane became a template parameter, 2 wins at the model level
+  (tg128 46.30 -> 48.41, rows 4 46.99, rows 8 35.50). The isolated per-shape bandwidth moves the
+  other way (ffn 5120x17408 388 -> 470 GB/s with 4 rows), which is why the model-level A/B is the
+  one that counts here.
+- `55f099a79`: a lane owns 64 weights and reads 72 B of activation for them, so with a whole wave
+  on one row a lane has only 1-2 units of work and the groups cannot share the activation read
+  (389 GB/s isolated at K=4096..5120). A wave is now `GROUPS` row groups of `LPR` lanes,
+  `LPR=32` with `ROWS=2`: 8 rows in a wave, 2.5 units per lane, 4 groups reading the same units.
+  tg128 LPR 64 47.62 -> 32 52.82 (16 52.01); isolated 333 GB/s at LPR 64, 346 at 32, 446 at 16;
+  pp512 253.58 (was 254.27), PPL unchanged. The isolated numbers do not rank the configs the way
+  the model does.
+
+The graph-capture fix `d637b199c` belongs to the same area: the `xq` activation ring is filled by
+rotation, and a capture pass misses every entry of the warmup pass, so it fills the slots in a
+different order and could land on a slot smaller than the request. `repack_rc_reserve` correctly
+refuses to `cudaMalloc` while capturing, and the code then fell back to the pool, whose legacy
+allocator does `cudaMalloc` - "operation not permitted when stream is capturing" at model load with
+`-ctk q8_0 -ctv q8_0`. `repack_xq_reserve` now keeps every slot at the size of the largest request
+seen, grown only outside capture, so a capture pass never allocates. tg128/PPL unchanged, LDS ring
+costs `N_XQ = 4` buffers of the largest activation (~50 KB at decode, ~40 MB at ub512).
+
+## int4 Dot Product for the Q2 GEMM: measured +25%, not taken (2026-12-02)
+
+`V_DOT8_I32_I4` exists on gfx906 (ISA line 42) and clang emits it from
+`__builtin_amdgcn_sdot8`: 8 signed 4-bit MACs per instruction against `dp4a`'s 4. Measured
+register-only on the Pro VII (60 CU x 256 threads, 4 independent accumulators, 1.7 GHz):
+
+| instruction | rate | vs peak |
+|---|---|---|
+| `sdot4` (int8 x int8) | 21.75 T-MAC/s | 83% of 26.1 |
+| `sdot8` (int4 x int4) | **44.58 T-MAC/s** | 85% of 52.2 |
+
+So the vendor's INT4 = 2x INT8 figure is real (ratio 2.05), and it is the only 2x that this
+hardware offers for these kernels. A performance-representative prototype of the Q2 GEMM (nibble
+weight staging in LDS, 4 x `sdot8` per row and 32-weight chunk instead of 8 x `dp4a`, the
+activation read as nibbles) measured:
+
+| test | dp4a (current) | int4 prototype | delta |
+|---|---|---|---|
+| GEMM 4096x4096x512 | 13.21 TFLOPS | **16.36 TFLOPS** | +23% |
+| pp512, 27B Q2_0 | 253.4 t/s | **317.6 / 316.1 t/s** | +25% |
+
+Registers 125, no spills, 8 waves/SIMD, LDS 23552 -> 19456. Not taken, for two reasons:
+
+1. +25% is not the 2x the instruction rate suggests. The same microbenchmark shows the current
+   GEMM at 6.7 T-MAC/s, i.e. only 31% of the plain `sdot4` ceiling, so three quarters of its time
+   is feeding and stalls rather than dots; halving the dot count converts to about a quarter.
+2. `v_dot8` needs 4-bit on **both** operands, so it forces 4-bit activations. Emulated on the
+   prefill path only (round each 32-value group to the int4 grid, then requantize) with 8 x 512
+   wikitext chunks: symmetric grid 12.1417 (+1.94% vs 11.9104), asymmetric 16-level grid with a
+   zero point 11.6943 (-1.81%). Both are inside the +/-0.805 standard error, so the quality cost
+   is a ~2% band whose sign depends on the grid - not free, but not the 2% the symmetric grid
+   suggested either. A real kernel would also need a per-32-weights sum-of-weights term for the
+   activation zero point, computed at staging like the Q2_K `smv` path.
+
+Reopen only if the feeding/stall gap is understood first (the `sdot4` microbenchmark says there is
+3x there before any instruction change matters), or if a logit-level KLD run (see
+`bench/kld-compare.sh`, floor ~0.0095) shows the asymmetric 4-bit grid is cheaper than PPL over
+4096 tokens can resolve.
+
+## Decode and Prefill: measured and rejected (2026-12-02)
+
+Ten structural attempts on the Q2_0 kernels, all measured on the same Pro VII with llama-bench and
+the `bench/mmq` harness; everything below the max-ilp row was reverted, max-ilp is measured but not
+committed. Listed so they are not retried:
+
+| area | change | result |
+|---|---|---|
+| decode matvec | stage the activation in LDS per block (conflict-free 80 B slots, 1 KiB chunks) | 0% at K=5120, -28% at K=17408 (two staging passes, half-idle tail) |
+| decode matvec | emit the activation's `q8_1` from the FWHT producer instead of a `quantize_q8_1` launch | -0.0%; 1285 launches per 4 tokens removed, invisible, because that kernel was ~0.1 us of real time |
+| prefill/decode prep | fold `ADD -> RMS_NORM -> MUL -> MUL(signs) -> Hadamard` into one kernel | -3%; the norm's full-row reduction pins it to one block, so the fold serialises the rotation's 5 blocks |
+| decode matvec | persistent grid, one block per resident slot looping over row tiles | 0% at 94/357 MB, -3% at 25 MB; the hardware block scheduler already overlaps the tail |
+| decode matvec | lane owns two adjacent units (1 KiB per row-group request, 64 B in flight) | -2% at 25 MB, -4..-10% at 94 MB; the single-unit pattern is already fully coalesced (512 B contiguous per request) |
+| prefill GEMM | `TM=8` (BM 128) at occupancy 1 | -14% (pp512 218 vs 253): the bigger tile costs the waves that hide latency |
+| prefill GEMM | force 3 blocks/CU (`__launch_bounds__` occ 3) | -61% (5.23 TFLOPS): 48 of 85 registers spill |
+| prefill GEMM | stage the 2-bit payload instead of int8 (halves LDS weight bytes) | +0.5% (noise): LDS bytes are not the limiter |
+| prefill GEMM | BK=2 with double-buffered chunk staging, one barrier per chunk | -4.3% (12.79 TFLOPS): two kk steps cannot cover the global load latency |
+| prefill GEMM | `-mllvm -amdgpu-sched-strategy=max-ilp` on every HIP source except `mmvq.cu` (from the `llama-of-vega.cpp` fork) | **+1.5-1.8% pp512 (253.4 -> 257.5/257.0/258.0), +2-4% tg128, PPL identical**; the microbench GEMM at 4096x4096x512 is 2% *down*, so the gain is in the other kernels of the pp graph. Two-hunk CMake change, not committed yet |
+
+### Where the prefill GEMM's time goes (PMC, 2026-12-02)
+
+`rocprofv3 --pmc` works on gfx906 with ROCm 7.2.4 as long as the workload is small (it hangs when
+the 27B model load is profiled, because PMC replays every dispatch). On the microbench shape
+4096x4096x512, kernel 1312 us, 60 CU at 1.7 GHz:
+
+| counter | value | meaning |
+|---|---|---|
+| `SQ_INSTS_VALU` | 70.15 M | all vector-ALU wave instructions; `dp4a` is 33.55 M of them (48%) |
+| `GRBM_GUI_ACTIVE` | 2.055 M of 2.234 M cycles | a CU is busy 92% of the kernel |
+| `SQ_WAVES` | 2048 | 8.5 waves/SIMD, i.e. full occupancy |
+| `SQ_WAIT_INST_LDS` | 34.0 M SIMD-cycles | 6.4% of the 535 M SIMD-cycles available |
+| `SQ_LDS_BANK_CONFLICT` | 17.8 M | 52% of the LDS wait is bank conflicts |
+| `TCC_HIT` / `TCC_MISS` | 5.22 M / 0.65 M | 89% L2 hits: at this shape the 5.24 MB of weights fit the 8 MB L2 |
+
+Derived: the VALU pipe is **52% occupied and `dp4a` is 25% of it** (33.55 M x 4 SIMD-cycles per
+wave instruction = 134 M of 535 M), so 42% of the SIMD cycles issue nothing at all. That idle share
+is not LDS (6%) and not the barriers alone (~3% by estimate): it is the 8 waves stalling together,
+because a 4x4 micro-tile needs ~124 of the 128 VGPR a 2-block occupancy allows, which caps the card
+at 8 waves and leaves no registers for deeper scheduling or a wider pipeline.
+
+Two controls on the same shape confirm the trade: `__launch_bounds__(256, 1)` (4 waves, 134 VGPR)
+gives 9.12 TFLOPS instead of 13.2, and double-buffered chunk staging at BK=4 (47 KiB LDS, 6 waves)
+gives 10.02. The microbenchmark's 21.75 T-MAC/s runs at 10 waves with ~30 VGPR, no LDS, no staging
+and no barriers, so it is not a reachable target for a staged tile GEMM on this card.
+
+Isolating the phases on the same shape (each a temporary patch, checksum ignored) shows where the
+missing issue slots are *not*:
+
+| variant | TFLOPS | what it removes |
+|---|---|---|
+| baseline | 13.03 | - |
+| stage only the first chunk (weights and activations) | 13.60 | all global staging |
+| ... and no barriers inside the chunk loop | 13.90 | staging and the `__syncthreads` |
+| transposed LDS tiles (row index fastest) | 13.13 | half the bank-conflict cycles (17.8M -> 9.0M, confirmed by PMC) but 44% more LDS instructions |
+
+So staging costs 4%, the barriers 2%, and bank conflicts are worth nothing measurable: the
+remaining idle time is the compute loop's own dependency stalls. What did move it is giving the
+scheduler registers to play with: **Q2_0 now keeps two rows of the micro-tile live at a time
+instead of four** (`constexpr int RG = IS_K ? MMQ_RP_TM : 2`, `mmq_gemm_q2_repacked`), which is
+
+| test | before | after | delta |
+|---|---|---|---|
+| GEMM 4096x4096x512, Q2_0 | 1318.5 us / 13.03 TFLOPS | 1254.6 us / **13.69** | +5.1% |
+| pp512, 27B Q2_0 | 253.4 t/s | **264.9 / 261.9** | +3.3-4.5% |
+| GEMM 4096x4096x512, Q2_K | 1325.6 us / 12.96 | 1325.9 us / 12.96 | unchanged (Q2_K keeps the 4-row tile, it loses 1% with the split) |
+| PPL, wikitext 3 x 512 | 11.0808 | 11.0808 | bit-identical (harness checksum also identical) |
+
+A second step in the same direction is the epilogue itself: for Q2_0 all four scale slots hold the
+same `d`, so it can be factored the way the decode matvec already writes it,
+`acc += d * (dx * (d0 + d1) - (s0 + s1))`, which removes about 15% of the VALU instructions in the
+chunk loop. Both together:
+
+| test | before | after | delta |
+|---|---|---|---|
+| GEMM 4096x4096x512, Q2_0 | 1318.5 us / 13.03 TFLOPS | 1156.6 us / **14.85** | +14% |
+| pp512, 27B Q2_0 | 253.4 t/s | **286.3 / 291.8** | +13-15% |
+| tg128, 27B Q2_0 | 51.5 t/s | 51.3 t/s | unchanged (decode kernel untouched) |
+| GEMM 4096x4096x512, Q2_K | 1325.6 us / 12.96 | 1327.8 us / 12.94 | unchanged (keeps RG=4 and the general epilogue) |
+| PPL, wikitext 8 x 512 | 11.9104 | 11.9297 | +0.16% (the factored epilogue rounds differently, same form as the decode matvec) |
+
+1156.6 us is 34% of the 21.75 T-MAC/s microbenchmark rate, up from 30%. The remaining gap is the
+dependency stall pattern of a 4x4 micro-tile that needs ~128 VGPR to be scheduled well and 85 to fit
+three blocks per CU; no tile size satisfies both at once (`RG` only moved which side of that the
+micro-tile sits on, and a 2x2 quarter-tile lost 8%).
+
+Two measurement gotchas that cost time and are worth remembering:
+
+- `bench/mmq/mmq-bench.cpp` has a ~24 us floor per `ggml_backend_graph_compute` (an `m=16`,
+  single-block shape also reports 24.1 us), so short shapes report GB/s that are understated by up
+  to 1.8x. The Q2_0 matvec's marginal rate is ~633-714 GB/s, not the 390-446 GB/s those runs show,
+  and the harness re-reads one tensor so up to a third of that is L2 (8 MB) rather than HBM2.
+- `rocprofv3 --kernel-trace` serialises the dispatches it records: the ~3.5 us it reports for a
+  one-wave kernel is tracing overhead, which is why deleting 1285 such launches measured zero. Use
+  a non-serialised profile (`rocprof-sys-run`) or PMC counters (which hang on this box with ROCm
+  7.2 and gfx906) before trusting any per-kernel attribution under ~10 us.
+- The standalone HIP microbenchmarks in this tree must link the ROCm the build uses
+  (`-L/opt/rocm-7.2.4/lib -Wl,-rpath,/opt/rocm-7.2.4/lib`); with `/usr/bin/hipcc` and its default
+  search path they pick `libamdhip64.so.5` from `/lib/x86_64-linux-gnu` and abort with
+  "free(): invalid pointer" inside `hipGetDevice`.
+
 ## Maintaining This Document
 
 - Edit this file on every `git push` to `gfx906/mi50-optimization` or `origin/master` sync.
-- Keep commit table in reverse-chronological log order (`git log --reverse`).
-- The full commit bodies stay in `git show <sha>` - do not paraphrase from memory; this doc only
-  mirrors them for recent rounds and compresses older ones into the tables above.
-- Performance deltas are from commit messages - include `llama-bench` / `batched-bench` / `wikitext PPL` numbers when present.
-- Remove or collapse older tuning experiments (e.g., rejected `ROWS=4`, quarter-units) only after they are stable for >2 rebases.
+- Three places move together: the **Snapshot** (base, commit count, published tip), the **Commit
+  Inventory** (one row per commit, oldest first) and the **Update Log** (one bullet per date, newest
+  first, pointing at the section that has the detail). Keep them consistent; nothing else needs to
+  restate a commit.
+- Keep the commit table in `git log --reverse` order. The full commit bodies stay in
+  `git show <sha>` - do not paraphrase from memory; the doc mirrors them for the current rounds and
+  compresses older ones into the early-rounds table.
+- Performance deltas come from commit messages and the measured runs behind them - include
+  `llama-bench` / `llama-batched-bench` / `wikitext PPL` numbers when present, and say which model,
+  quant, flags and device they were taken on. Numbers taken through a profiler or the bench harness
+  need the caveat that applies (see the gotchas in "Decode and Prefill: measured and rejected").
+- New feature sections go after the last dated feature section (currently the Q2_0/Q2_K and int4
+  ones), not into the snapshot. Rejected work gets a row in a "measured and rejected" table rather
+  than a section of its own.
+- Prune on every rebase: collapse sections for work that is superseded (an old benchmark table, a
+  rebase note) into a couple of lines, drop rows whose setting no longer exists, and re-check that
+  every quoted "Section Name" reference still resolves.
