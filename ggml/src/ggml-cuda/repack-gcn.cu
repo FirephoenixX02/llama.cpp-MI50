@@ -4762,6 +4762,9 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
 #if defined(GGML_USE_HIP) && defined(GCN)
     constexpr bool IS_K = type == GGML_TYPE_Q2_K;
     static_assert(IS_K || type == GGML_TYPE_Q2_0, "unsupported type");
+    // rows of the micro-tile whose operands are live at once: Q2_0 is faster with two (the scheduler
+    // then has registers to interleave the dot chains), Q2_K keeps the whole 4-row tile
+    constexpr int RG = IS_K ? MMQ_RP_TM : 2;
 
     const int t  = threadIdx.x;
     const int tx = t & 15;
@@ -4858,32 +4861,41 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
 
 #pragma unroll
         for (int kk = 0; kk < MMQ_RP_BK; kk++) {
-            int4  wq[MMQ_RP_TM][2];
-            float4 ws[MMQ_RP_TM];
 #pragma unroll
-            for (int r = 0; r < MMQ_RP_TM; r++) {
-                wq[r][0] = sW[ty + r * 16][kk][0];
-                wq[r][1] = sW[ty + r * 16][kk][1];
-                ws[r]    = sWs[ty + r * 16][kk];
-            }
+            for (int rg = 0; rg < MMQ_RP_TM / RG; rg++) {
+                int4   wq[RG][2];
+                float4 ws[RG];
 #pragma unroll
-            for (int n = 0; n < TN_; n++) {
-                const mmq_x8_q2 * xb = &sX[tx + n * 16][kk];
-                const float dx = xb->d;
+                for (int r = 0; r < RG; r++) {
+                    wq[r][0] = sW[ty + (RG * rg + r) * 16][kk][0];
+                    wq[r][1] = sW[ty + (RG * rg + r) * 16][kk][1];
+                    ws[r]    = sWs[ty + (RG * rg + r) * 16][kk];
+                }
 #pragma unroll
-                for (int r = 0; r < MMQ_RP_TM; r++) {
-                    int d0 = 0;
-                    int d1 = 0;
-                    d0 = ggml_cuda_dp4a(wq[r][0].x, xb->qs[0], d0);
-                    d0 = ggml_cuda_dp4a(wq[r][0].y, xb->qs[1], d0);
-                    d0 = ggml_cuda_dp4a(wq[r][0].z, xb->qs[2], d0);
-                    d0 = ggml_cuda_dp4a(wq[r][0].w, xb->qs[3], d0);
-                    d1 = ggml_cuda_dp4a(wq[r][1].x, xb->qs[4], d1);
-                    d1 = ggml_cuda_dp4a(wq[r][1].y, xb->qs[5], d1);
-                    d1 = ggml_cuda_dp4a(wq[r][1].z, xb->qs[6], d1);
-                    d1 = ggml_cuda_dp4a(wq[r][1].w, xb->qs[7], d1);
-                    acc[r][n] += dx * (ws[r].x * (float) d0 + ws[r].z * (float) d1)
-                               - (ws[r].y * xb->s0 + ws[r].w * xb->s1);
+                for (int n = 0; n < TN_; n++) {
+                    const mmq_x8_q2 * xb = &sX[tx + n * 16][kk];
+                    const float dx = xb->d;
+#pragma unroll
+                    for (int r = 0; r < RG; r++) {
+                        int d0 = 0;
+                        int d1 = 0;
+                        d0 = ggml_cuda_dp4a(wq[r][0].x, xb->qs[0], d0);
+                        d0 = ggml_cuda_dp4a(wq[r][0].y, xb->qs[1], d0);
+                        d0 = ggml_cuda_dp4a(wq[r][0].z, xb->qs[2], d0);
+                        d0 = ggml_cuda_dp4a(wq[r][0].w, xb->qs[3], d0);
+                        d1 = ggml_cuda_dp4a(wq[r][1].x, xb->qs[4], d1);
+                        d1 = ggml_cuda_dp4a(wq[r][1].y, xb->qs[5], d1);
+                        d1 = ggml_cuda_dp4a(wq[r][1].z, xb->qs[6], d1);
+                        d1 = ggml_cuda_dp4a(wq[r][1].w, xb->qs[7], d1);
+                        if constexpr (IS_K) {
+                            acc[RG * rg + r][n] += dx * (ws[r].x * (float) d0 + ws[r].z * (float) d1)
+                                       - (ws[r].y * xb->s0 + ws[r].w * xb->s1);
+                        } else {
+                            // Q2_0 holds d in all four scale slots, so the epilogue factors the way the
+                            // matvec writes it: d * (dx * sum(dot) - sum(activation))
+                            acc[RG * rg + r][n] += ws[r].x * (dx * (float) (d0 + d1) - (xb->s0 + xb->s1));
+                        }
+                    }
                 }
             }
         }
