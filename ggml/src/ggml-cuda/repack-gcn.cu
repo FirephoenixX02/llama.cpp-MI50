@@ -4781,9 +4781,11 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
     const uint32_t * ddp = reinterpret_cast<const uint32_t *>(smp + (size_t) ne1 * nu);
     const uint16_t * d2p = reinterpret_cast<const uint16_t *>(smp);
 
-    __shared__ int4       sW [MMQ_RP_BM][MMQ_RP_BK][2]; // 32 int8 weights per chunk
-    __shared__ float4     sWs[MMQ_RP_BM][MMQ_RP_BK];    // (dsc, deff) per 16 weights, both halves
-    __shared__ mmq_x8_q2  sX [(16 * TN_)][MMQ_RP_BK];
+    // kk first, row last: a wave's 4 ty values then read 16 B slots that are adjacent, which spreads
+    // them over the 32 LDS banks instead of aliasing on a 128 B row stride
+    __shared__ int4       sW [MMQ_RP_BK][2][MMQ_RP_BM]; // 32 int8 weights per chunk
+    __shared__ float4     sWs[MMQ_RP_BK][MMQ_RP_BM];    // (dsc, deff) per 16 weights, both halves
+    __shared__ mmq_x8_q2  sX [MMQ_RP_BK][(16 * TN_)];
 
     float acc[MMQ_RP_TM][TN_] = {};
 
@@ -4819,9 +4821,9 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
                     const float d = __half2float(*reinterpret_cast<const __half *>(&d2p[(size_t) wrow * (ne0 >> 6) + (sb >> 1)]));
                     s = make_float4(d, d, d, d);
                 }
-                sWs[lr][lk] = s;
-                int4 & lo = sW[lr][lk][0];
-                int4 & hi = sW[lr][lk][1];
+                sWs[lk][lr] = s;
+                int4 & lo = sW[lk][0][lr];
+                int4 & hi = sW[lk][1][lr];
                 lo.x = (int)( q[0]        & 0x03030303u);
                 lo.y = (int)((q[0] >>  2) & 0x03030303u);
                 lo.z = (int)((q[0] >>  4) & 0x03030303u);
@@ -4831,12 +4833,12 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
                 hi.z = (int)((q[1] >>  4) & 0x03030303u);
                 hi.w = (int)((q[1] >>  6) & 0x03030303u);
             } else {
-                sWs[lr][lk] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                sWs[lk][lr] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
             }
         }
         if (xstage) {
             const bool xval = tok0 + xlr < n_tok && sb0 + xlk < nsub;
-            mmq_x8_q2 & o = sX[xlr][xlk];
+            mmq_x8_q2 & o = sX[xlk][xlr];
             if (xval) {
                 const block_q8_1 & xb = xq[(size_t) (tok0 + xlr) * x_stride + sb0 + xlk];
                 const int * q32 = reinterpret_cast<const int *>(xb.qs);
@@ -4867,13 +4869,13 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
                 float4 ws[RG];
 #pragma unroll
                 for (int r = 0; r < RG; r++) {
-                    wq[r][0] = sW[ty + (RG * rg + r) * 16][kk][0];
-                    wq[r][1] = sW[ty + (RG * rg + r) * 16][kk][1];
-                    ws[r]    = sWs[ty + (RG * rg + r) * 16][kk];
+                    wq[r][0] = sW[kk][0][ty + (RG * rg + r) * 16];
+                    wq[r][1] = sW[kk][1][ty + (RG * rg + r) * 16];
+                    ws[r]    = sWs[kk][ty + (RG * rg + r) * 16];
                 }
 #pragma unroll
                 for (int n = 0; n < TN_; n++) {
-                    const mmq_x8_q2 * xb = &sX[tx + n * 16][kk];
+                    const mmq_x8_q2 * xb = &sX[kk][tx + n * 16];
                     const float dx = xb->d;
 #pragma unroll
                     for (int r = 0; r < RG; r++) {
