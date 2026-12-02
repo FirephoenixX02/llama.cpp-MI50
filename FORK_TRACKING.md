@@ -10,10 +10,10 @@
 | **Fork repo** | `https://github.com/FirephoenixX02/llama.cpp-MI50` |
 | **Upstream** | `https://github.com/ggml-org/llama.cpp` |
 | **Fork branch (published)** | `origin/gfx906/mi50-optimization` at `d637b199c` (2026-12-02), in sync with local; the branch was force-pushed after the 2026-11-30 rebase |
-| **Local branch** | `gfx906/mi50-optimization` rebased onto `master` = `616c931e4` (2026-11-30), 127 commits ahead, clean |
+| **Local branch** | `gfx906/mi50-optimization` rebased onto `master` = `616c931e4` (2026-11-30), 130 commits ahead, clean |
 | **Base / merge-base** | `616c931e4` - `ggml : add HRX backend (experimental, TinyStories-15M) (#32700)` |
 | **Base date** | 2026-11-30 |
-| **Commits ahead of base** | 127 on `HEAD` (`git rev-list --count 616c931e4..HEAD`) |
+| **Commits ahead of base** | 130 on `HEAD` (`git rev-list --count 616c931e4..HEAD`) |
 | **Last doc update** | 2026-12-02, see [Update Log](#update-log) |
 | **Upstream `origin/master`** | `616c931e4` (2026-11-30) - rebase done, see "Rebase 2026-11-30" below |
 | **Backup** | `backup/mi50-pre-rebase-20261130` at `b47b1cb38` (pre-rebase HEAD), plus `backup/mi50-pre-rebase-20261108` at `270fc1275` and `backup/mi50-pre-rebase-20261018` at `87f850290` |
@@ -23,6 +23,10 @@
 
 Newest first. Detail for each entry is in the section named after it.
 
+- **2026-12-02** - three Q2_0 prefill GEMM commits (`4e9557ba5`, `187fbdbc7` plus the doc rewrite
+  `b4f369797`): row grouping, the factored epilogue and the transposed LDS tiles, together
+  13.03 -> 16.0 TFLOPS and pp512 253.4 -> 305 t/s. See "Where the prefill GEMM's time goes (PMC,
+  2026-12-02)", which also records the four ways of taking the remaining 18% that lost.
 - **2026-12-02** - Q2_0/Q2_K repack on GCN, its two matvec follow-ups and the repack graph-capture
   fix (`411832eda`..`d637b199c`): inventory rows 123-127 and "Q2_0 / Q2_K Repack on GCN". The int4
   dot product (`v_dot8_i32_i4`) is 2.05x `dp4a` in registers but only +23% on the Q2 GEMM, +25% on
@@ -234,6 +238,9 @@ Known limits, measured (2026-12-02, Ternary-Bonsai-2.5-27B Q2_0, Pro VII, `-ctk 
 | 125 | `56481b03d` | 2026-12-01 | `ggml/cuda: drop the per-half sums from the Q2_0 matvec` | Perf / Repack (decode) | fork-original (Q2_0 stores `d*(q-1)`, so `ds.y` carries the whole block sum; Q2_K keeps its 4 `dp4a` per 16 weights) |
 | 126 | `55f099a79` | 2026-12-01 | `ggml/cuda: split a Q2 row over fewer lanes so a wave covers more rows` | Perf / Repack (decode) | fork-original (per-lane work, not layout or lane utilization, is the limiter at K=4096..5120) |
 | 127 | `d637b199c` | 2026-12-02 | `ggml/cuda: do not grow the repack xq slots while capturing` | Fix / Repack + HIP graphs | fork-original (capture pass fills the xq ring in a different order, so a slot could need `cudaMalloc` while capturing) |
+| 128 | `4e9557ba5` | 2026-12-02 | `ggml/cuda: keep two rows of the Q2 GEMM micro-tile live and factor the Q2_0 epilogue` | Perf / Repack (prefill) | fork-original, see "Where the prefill GEMM's time goes" |
+| 129 | `b4f369797` | 2026-12-02 | `docs: rewrite FORK_TRACKING as a whole, cover the 2-bit work, prune superseded rounds` | Docs | fork-original |
+| 130 | `187fbdbc7` | 2026-12-02 | `ggml/cuda: transpose the Q2 GEMM LDS tiles so the row index is the fast axis` | Perf / Repack (prefill) | fork-original (bank conflicts 28.8M -> 9.0M cycles, VALUBusy 39.5% -> 57%) |
 
 > `git log --reverse --oneline origin/master..HEAD` reproduces this order (regenerated 2026-11-30: all SHAs
 > were rewritten by the rebase onto `616c931e4`). Furnace ports keep original `Author: sixvolts <rigel@sixvolts.org>` and `Co-Authored-By: Claude` trailers via cherry-pick; manual guards (`51d1cf038`, `4e78727bc`) credit the furnace source commit in the body.
@@ -682,7 +689,7 @@ origin/gfx906/mi50-optimization  ─── 616c931e4 ──► d637b199c  (publi
 backup/mi50-pre-rebase-20261018  ─── 4364bf723 ──► 87f850290  (older pre-rebase backup)
 backup/mi50-pre-rebase-20261108  ─── 7951f601e ──► 270fc1275  (tip before the 2026-11-08 rebase)
 backup/mi50-pre-rebase-20261130  ─── a691b2345 ──► b47b1cb38  (tip before the 2026-11-30 rebase)
-local gfx906/mi50-optimization   ─── 616c931e4 ──► 127 commits
+local gfx906/mi50-optimization   ─── 616c931e4 ──► 130 commits
 ```
 
 ---
@@ -1474,7 +1481,12 @@ committed. Listed so they are not retried:
 | prefill GEMM | `TM=8` (BM 128) at occupancy 1 | -14% (pp512 218 vs 253): the bigger tile costs the waves that hide latency |
 | prefill GEMM | force 3 blocks/CU (`__launch_bounds__` occ 3) | -61% (5.23 TFLOPS): 48 of 85 registers spill |
 | prefill GEMM | stage the 2-bit payload instead of int8 (halves LDS weight bytes) | +0.5% (noise): LDS bytes are not the limiter |
-| prefill GEMM | BK=2 with double-buffered chunk staging, one barrier per chunk | -4.3% (12.79 TFLOPS): two kk steps cannot cover the global load latency |
+| prefill GEMM | BK=2 with double-buffered chunk staging, one barrier per chunk | -4.3% (12.79 TFLOPS): two kk steps cannot cover the global load latency; retried after the transpose at BK=2/2 buffers, -8%, because only 128 of 256 threads stage a half-size chunk |
+| prefill GEMM | tile-major LDS (transposed: kk outer, row inner) | **+5-6%** (15.1 -> 15.8-16.0 TFLOPS, pp512 294 -> 305): bank conflicts 28.8M -> 9.0M cycles, VALUBusy 39.5% -> 57%, the 2 register spills gone. Committed `187fbdbc7` |
+| prefill GEMM | whole-tile row group (RG=4) on the transposed layout | -5% (15.1 vs 15.8) |
+| prefill GEMM | Q2_0 scale plane as one float instead of four copies | Q2_0 +1-2% but Q2_K -4..5% (12.1-12.6 vs 12.7-13.2), so the shared kernel loses; needs a separate Q2_0 instantiation |
+| prefill GEMM | full staging pipeline: 2-bit payload + scalar scale + 2 x 14.3 KiB buffers, 1 barrier per chunk | -2% (15.2 vs 15.5): buying the second buffer inside the 32 KiB budget costs the 2-bit payload, whose expansion in the hot loop (14 mask/shift ops per 32 weights, loop already 57% busy) eats the overlap |
+| prefill GEMM | two-kernel split: stage dp4a-ready weights to global, dot kernel with no LDS | no code written, priced out: the staged form is 4x the bytes (32 B per 32 weights), i.e. 29.4 GB for this model; a per-layer scratch fits (0.49 GB) but must be written once and re-read per 64-token tile, 282 GB per ubatch = ~470 ms against the ~270 ms of staging it removes. It only wins at BN >= 256 (2 re-reads), which needs 4x the LDS = 1 block/CU |
 | prefill GEMM | `-mllvm -amdgpu-sched-strategy=max-ilp` on every HIP source except `mmvq.cu` (from the `llama-of-vega.cpp` fork) | **+1.5-1.8% pp512 (253.4 -> 257.5/257.0/258.0), +2-4% tg128, PPL identical**; the microbench GEMM at 4096x4096x512 is 2% *down*, so the gain is in the other kernels of the pp graph. Two-hunk CMake change, not committed yet |
 
 ### Where the prefill GEMM's time goes (PMC, 2026-12-02)
@@ -1542,6 +1554,30 @@ chunk loop. Both together:
 dependency stall pattern of a 4x4 micro-tile that needs ~128 VGPR to be scheduled well and 85 to fit
 three blocks per CU; no tile size satisfies both at once (`RG` only moved which side of that the
 micro-tile sits on, and a 2x2 quarter-tile lost 8%).
+
+A third step, `187fbdbc7`, was the LDS layout, and it is the one that shows why stale verdicts are
+dangerous: the same transposition had been measured at +0.8% "neutral" earlier in the session, and
+was worth 5-6% once the row grouping and the cheaper epilogue had shifted the balance. With kk as the
+outer axis a wave's four `ty` reads are 16 B apart instead of 128 B, which is:
+
+```
+LDSBankConflict    28.8M -> 9.0M cycles      VALUBusy   39.5% -> 57.0%
+SQ_WAIT_INST_LDS   23.7M -> 15.4M            VGPR       128 + 2 spills -> 127, none
+
+GEMM 4096x4096x512, Q2_0  15.1 -> 15.8-16.0 TFLOPS      pp512  294 -> 304.9-305.4 t/s
+Q2_K GEMM                 12.96 -> 13.18                PPL    11.9297, unchanged
+```
+
+Cumulative for the Q2_0 prefill path: **13.03 -> 16.0 TFLOPS (+23%), pp512 253.4 -> 305 t/s (+20%)**,
+with the only numeric change the +0.16% from the factored epilogue.
+
+Re-running the stale probes after each step is what found the last one: with the conflicts gone,
+removing staging and barriers is worth **18%** (18.7-19.4 TFLOPS) where it had been 7%, so the staging
+phase became the next dominant cost. Every way to take it is now measured and priced: see the four
+rows above (BK=2 buffers -8%, 2-bit payload -11%, full 2-block pipeline -2%, two-kernel split ~1.8x
+more traffic than it removes). At two blocks per CU there are 32 KiB of LDS, the staged chunk is
+23.5 KiB, and any second buffer therefore has to be bought by moving work into a compute loop that is
+already 57% busy - that is the whole trade, and it loses in all four forms.
 
 Two measurement gotchas that cost time and are worth remembering:
 
