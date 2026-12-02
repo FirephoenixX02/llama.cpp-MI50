@@ -6154,6 +6154,15 @@ static bool repack_route_cache_usable(ggml_backend_cuda_context & ctx, cudaStrea
     return true;
 }
 
+// grow-only buffer; the old one is kept, a captured graph still holds its pointer
+static void repack_grow(ggml_cuda_repack_route_cache & rc, void ** buf, size_t * cap, size_t need) {
+    if (*buf != nullptr) {
+        rc.retired.push_back(*buf);
+    }
+    CUDA_CHECK(cudaMalloc(buf, need));
+    *cap = need;
+}
+
 // grow-only cache buffer; false if it would have to grow during capture
 static bool repack_rc_reserve(ggml_cuda_repack_route_cache & rc, void ** buf, size_t * cap, size_t need, bool capturing) {
     if (need <= *cap) {
@@ -6162,12 +6171,31 @@ static bool repack_rc_reserve(ggml_cuda_repack_route_cache & rc, void ** buf, si
     if (capturing) {
         return false;
     }
-    if (*buf != nullptr) {
-        rc.retired.push_back(*buf);
-    }
-    CUDA_CHECK(cudaMalloc(buf, need));
-    *cap = need;
+    repack_grow(rc, buf, cap, need);
     return true;
+}
+
+// A capture pass misses every entry of the pass before it, so it fills the xq slots in a
+// different order and a slot can be asked for more bytes than it holds. Keep all slots at the
+// size of the largest request seen; cudaMalloc is not permitted while capturing.
+static bool repack_xq_reserve(ggml_cuda_repack_route_cache & rc, ggml_cuda_repack_route_cache::xq_entry & e,
+        size_t need, bool capturing) {
+    if (need <= e.cap) {
+        return true;
+    }
+    if (capturing) {
+        return false;
+    }
+    size_t want = need;
+    for (const auto & c : rc.xqc) {
+        want = std::max(want, c.cap);
+    }
+    for (auto & c : rc.xqc) {
+        if (c.cap < want) {
+            repack_grow(rc, (void **) &c.buf, &c.cap, want);
+        }
+    }
+    return e.cap >= need;
 }
 
 void ggml_cuda_repack_xq_invalidate(ggml_backend_cuda_context & ctx, const ggml_tensor * node,
@@ -6237,7 +6265,7 @@ void * ggml_cuda_repack_xq_emit_target(ggml_backend_cuda_context & ctx, const gg
     const int64_t id_stride = id_x != nullptr ? GGML_PAD(id_x->ne[0], MATRIX_ROW_PADDING) / QK8_1 : 0;
     const size_t bytes = id_x != nullptr ? (size_t) id_x->ne[2] * id_x->ne[1] * id_stride * sizeof(block_q8_1)
                                          : ggml_nelements(t) / QK8_1 * sizeof(block_q8_1);
-    if (!repack_rc_reserve(rc, (void **) &e.buf, &e.cap, bytes, capturing)) {
+    if (!repack_xq_reserve(rc, e, bytes, capturing)) {
         return nullptr;
     }
     e.gen      = ctx.graph_gen;
@@ -6294,7 +6322,7 @@ static const block_q8_1 * repack_quantize_x(ggml_backend_cuda_context & ctx, con
     auto & e = rc.xqc[rc.xqc_next];
     rc.xqc_next = (rc.xqc_next + 1) % ggml_cuda_repack_route_cache::N_XQ;
     e.gen = 0;
-    if (!repack_rc_reserve(rc, (void **) &e.buf, &e.cap, bytes, capturing)) {
+    if (!repack_xq_reserve(rc, e, bytes, capturing)) {
         char * p = fallback.alloc(bytes);
         quantize(p);
         return (const block_q8_1 *) p;
