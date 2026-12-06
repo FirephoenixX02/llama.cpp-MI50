@@ -626,10 +626,10 @@ enum best_fattn_kernel {
 #if defined(GGML_USE_HIP)
 // On GCN (Vega 10/20, incl. MI50/MI60), q8_0 K/V can use the tile kernel with in-kernel dequant.
 // It loads K/V tiles once per CUDA block instead of once per query row (VEC), which matters at
-// large KV depth where attention reads dominate. No F16 shadow buffer is needed for this path.
+// large KV depth where attention reads dominate. No F16 shadow buffer is needed for this path,
+// so it also covers decode: a shadow there would be rewritten once per token.
 // CDNA and RDNA keep the VEC path: untested there, and tensor-core equipped.
 static bool ggml_cuda_fattn_tile_q8_0_native(const int device, const ggml_tensor * dst) {
-    const ggml_tensor * Q = dst->src[0];
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
     const int cc = ggml_cuda_info().devices[device].cc;
@@ -637,7 +637,7 @@ static bool ggml_cuda_fattn_tile_q8_0_native(const int device, const ggml_tensor
         return false; // the native loaders do not apply an indexed bias
     }
     if (!(K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_Q8_0 && GGML_CUDA_CC_IS_GCN(cc) &&
-            K->ne[0] == V->ne[0] && K->ne[0] <= 256 && K->ne[0] % 32 == 0 && Q->ne[1] > 2)) {
+            K->ne[0] == V->ne[0] && K->ne[0] <= 256 && K->ne[0] % 32 == 0)) {
         return false;
     }
     const uint32_t cfg = ggml_cuda_fattn_tile_get_config_amd(K->ne[0], V->ne[0], K->ne[0] <= 128 ? 64 : 32);
@@ -646,9 +646,8 @@ static bool ggml_cuda_fattn_tile_q8_0_native(const int device, const ggml_tensor
 }
 
 // Mixed F16 K + q8_0 V on GCN: K keeps the native half2 tile loads, V dequantizes in-kernel.
-// Same shadow skip and Q->ne[1] > 2 rule as the full q8_0 path above.
+// Same shapes as the full q8_0 path above.
 static bool ggml_cuda_fattn_tile_v_q8_0_native(const int device, const ggml_tensor * dst) {
-    const ggml_tensor * Q = dst->src[0];
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
     const int cc = ggml_cuda_info().devices[device].cc;
@@ -656,7 +655,7 @@ static bool ggml_cuda_fattn_tile_v_q8_0_native(const int device, const ggml_tens
         return false; // the native loaders do not apply an indexed bias
     }
     if (!(K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_Q8_0 && GGML_CUDA_CC_IS_GCN(cc) &&
-            K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0 && Q->ne[1] > 2)) {
+            K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0)) {
         return false;
     }
     const uint32_t cfg = ggml_cuda_fattn_tile_get_config_amd(K->ne[0], V->ne[0], K->ne[0] <= 128 ? 64 : 32);
@@ -667,12 +666,11 @@ static bool ggml_cuda_fattn_tile_v_q8_0_native(const int device, const ggml_tens
 // The 18-byte q4_0 blocks need the V row stride to stay a whole number of blocks.
 // (ported from milpster/gfx906-llama-cpp 2da432a72)
 static bool ggml_cuda_fattn_tile_q8_0_q4_0_native(const int device, const ggml_tensor * dst) {
-    const ggml_tensor * Q = dst->src[0];
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
     const int cc = ggml_cuda_info().devices[device].cc;
     if (!(K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_Q4_0 && GGML_CUDA_CC_IS_GCN(cc) &&
-            K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0 && Q->ne[1] > 2 &&
+            K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0 &&
             V->nb[1] % sizeof(block_q4_0) == 0)) {
         return false;
     }
@@ -856,10 +854,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     // VEC dequantizes in-register and is also the safe path on RDNA2.
     if ((ggml_is_quantized(K->type) || ggml_is_quantized(V->type)) && can_use_vector_kernel) {
         // GCN: q8_0 K/V take the native tile kernel when the path decision selects it.
-        if (ggml_cuda_fattn_use_native_tile(device, dst) &&
-                (ggml_cuda_fattn_tile_q8_0_native(device, dst) ||
-                 ggml_cuda_fattn_tile_v_q8_0_native(device, dst) ||
-                 ggml_cuda_fattn_tile_q8_0_q4_0_native(device, dst))) {
+        const bool native_kv = ggml_cuda_fattn_tile_q8_0_native(device, dst) ||
+                               ggml_cuda_fattn_tile_v_q8_0_native(device, dst) ||
+                               ggml_cuda_fattn_tile_q8_0_q4_0_native(device, dst);
+        const bool native_decode = Q->ne[1] <= 2 && ggml_cuda_fattn_decode_use_tile(dst);
+        if (native_kv && ggml_cuda_fattn_use_native_tile(device, dst, native_decode)) {
             return BEST_FATTN_KERNEL_TILE;
         }
         if (!(GGML_CUDA_CC_IS_GCN(cc) && Q->ne[1] > 2)) {
@@ -986,10 +985,11 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
     switch (kernel) {
         case BEST_FATTN_KERNEL_TILE:
 #if defined(GGML_USE_HIP)
-            if (ggml_cuda_fattn_use_native_tile(device, dst) &&
-                    (ggml_cuda_fattn_tile_q8_0_native(device, dst) ||
-                     ggml_cuda_fattn_tile_v_q8_0_native(device, dst) ||
-                     ggml_cuda_fattn_tile_q8_0_q4_0_native(device, dst))) {
+            if ((ggml_cuda_fattn_tile_q8_0_native(device, dst) ||
+                 ggml_cuda_fattn_tile_v_q8_0_native(device, dst) ||
+                 ggml_cuda_fattn_tile_q8_0_q4_0_native(device, dst)) &&
+                    ggml_cuda_fattn_use_native_tile(device, dst,
+                        Q->ne[1] <= 2 && ggml_cuda_fattn_decode_use_tile(dst))) {
                 break; // K/V are dequantized in-kernel, no F16 shadow needed
             }
 #endif

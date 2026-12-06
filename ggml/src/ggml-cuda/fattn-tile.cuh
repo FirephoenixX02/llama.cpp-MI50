@@ -637,8 +637,9 @@ static __device__ __forceinline__ void flash_attn_tile_iter_KQ(
     if constexpr (k_q8_0) {
         static_assert(nbatch_K % 32 == 0, "bad nbatch_K");
         if (rows) {
+            // the row list indexes the cache directly, so the base must not be row-offset
             flash_attn_tile_load_tile_q8_0<warp_size, nwarps, nbatch_fa, nbatch_K, cpy_ne, oob_check, true>
-                (K_q8 + int64_t(k_VKQ_0)*stride_K_q8 + k_KQ_0/32, rows, k_VKQ_0, KV_tmp, stride_K_q8, k_VKQ_sup);
+                (K_q8 + k_KQ_0/32, rows, k_VKQ_0, KV_tmp, stride_K_q8, k_VKQ_sup);
         } else {
             flash_attn_tile_load_tile_q8_0<warp_size, nwarps, nbatch_fa, nbatch_K, cpy_ne, oob_check, false>
                 (K_q8 + int64_t(k_VKQ_0)*stride_K_q8 + k_KQ_0/32, nullptr, k_VKQ_0, KV_tmp, stride_K_q8, k_VKQ_sup);
@@ -941,7 +942,7 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
             static_assert(DV % 32 == 0, "bad DV");
             if (rows) {
                 flash_attn_tile_load_tile_q8_0<warp_size, nwarps, nbatch_V, DV, 0, oob_check, true>
-                    (V_q8 + int64_t(k_VKQ_0 + k0)*stride_V_q8, rows, k_VKQ_0 + k0, KV_tmp, stride_V_q8, k_VKQ_sup - k0);
+                    (V_q8, rows, k_VKQ_0 + k0, KV_tmp, stride_V_q8, k_VKQ_sup - k0);
             } else {
                 flash_attn_tile_load_tile_q8_0<warp_size, nwarps, nbatch_V, DV, 0, oob_check, false>
                     (V_q8 + int64_t(k_VKQ_0 + k0)*stride_V_q8, nullptr, k_VKQ_0 + k0, KV_tmp, stride_V_q8, k_VKQ_sup - k0);
@@ -950,7 +951,7 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
             static_assert(DV % 32 == 0, "bad DV");
             if (rows) {
                 flash_attn_tile_load_tile_q4_0<warp_size, nwarps, nbatch_V, DV, 0, oob_check, true>
-                    (V_q4 + int64_t(k_VKQ_0 + k0)*stride_V_q4, rows, k_VKQ_0 + k0, KV_tmp, stride_V_q4, k_VKQ_sup - k0);
+                    (V_q4, rows, k_VKQ_0 + k0, KV_tmp, stride_V_q4, k_VKQ_sup - k0);
             } else {
                 flash_attn_tile_load_tile_q4_0<warp_size, nwarps, nbatch_V, DV, 0, oob_check, false>
                     (V_q4 + int64_t(k_VKQ_0 + k0)*stride_V_q4, nullptr, k_VKQ_0 + k0, KV_tmp, stride_V_q4, k_VKQ_sup - k0);
@@ -1440,8 +1441,8 @@ static __global__ void flash_attn_tile(
 // config row is missing or the KV types do not match the native path, so the
 // caller can fall through to a wider geometry - the selection and shadow sizing
 // in fattn.cu see the same native decision either way.
-template <int DKQ, int DV, int ncols2, bool use_logit_softcap, int cols_per_block>
-static bool launch_fattn_tile_vega_native(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+template <int DKQ, int DV, int ncols2, bool use_logit_softcap, bool use_kv_rows, int cols_per_block>
+static bool launch_fattn_tile_vega_native(ggml_backend_cuda_context & ctx, ggml_tensor * dst, const bool native_decode) {
     constexpr uint32_t cfg_hip = ggml_cuda_fattn_tile_get_config_amd(DKQ, DV, cols_per_block);
     if constexpr (cfg_hip == 0) {
         return false;
@@ -1461,26 +1462,26 @@ static bool launch_fattn_tile_vega_native(ggml_backend_cuda_context & ctx, ggml_
         constexpr bool q8_ok   = DKQ % 32 == 0 && DV % 32 == 0 && nbatch_K_q8 % 32 == 0 && DKQ % nbatch_K_q8 == 0;
         constexpr bool v_q8_ok = DV % 32 == 0;
         if constexpr (q8_ok) {
-            if (ggml_cuda_fattn_use_native_tile(id, dst) && dst->src[0]->ne[1] > 2 &&
+            if (ggml_cuda_fattn_use_native_tile(id, dst, native_decode) &&
                     K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_Q8_0) {
-                fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, false, GGML_TYPE_F16, GGML_TYPE_F16, false, false, true, true>;
+                fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, false, GGML_TYPE_F16, GGML_TYPE_F16, use_kv_rows, false, true, true>;
                 launch_fattn<DV, cols_per_block/ncols2, ncols2, block_q8_0, block_q8_0>
                     (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, false, false, false, false, warp_size);
                 return true;
             }
             // q8_0 K + q4_0 V (ported from milpster/gfx906-llama-cpp 2da432a72)
-            if (ggml_cuda_fattn_use_native_tile(id, dst) && dst->src[0]->ne[1] > 2 &&
+            if (ggml_cuda_fattn_use_native_tile(id, dst, native_decode) &&
                     K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_Q4_0) {
-                fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, false, GGML_TYPE_F16, GGML_TYPE_F16, false, false, true, false, true>;
+                fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, false, GGML_TYPE_F16, GGML_TYPE_F16, use_kv_rows, false, true, false, true>;
                 launch_fattn<DV, cols_per_block/ncols2, ncols2, block_q8_0, block_q4_0>
                     (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, false, false, false, false, warp_size);
                 return true;
             }
         }
         if constexpr (v_q8_ok) {
-            if (ggml_cuda_fattn_use_native_tile(id, dst) && dst->src[0]->ne[1] > 2 &&
+            if (ggml_cuda_fattn_use_native_tile(id, dst, native_decode) &&
                     K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_Q8_0) {
-                fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, false, GGML_TYPE_F16, GGML_TYPE_F16, false, false, false, true>;
+                fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, false, GGML_TYPE_F16, GGML_TYPE_F16, use_kv_rows, false, false, true>;
                 launch_fattn<DV, cols_per_block/ncols2, ncols2, half2, block_q8_0>
                     (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, false, false, false, false, warp_size);
                 return true;
@@ -1505,16 +1506,17 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
     constexpr size_t nbytes_shared = 0;
 
 #ifdef GGML_USE_HIP
+    const bool native_decode = Q->ne[1] <= 2 && ggml_cuda_fattn_decode_use_tile(dst);
     // q8_0 K/V can be loaded and dequantized directly in the kernel, skipping the f16 shadow copy.
-    // Keep this dispatch in sync with ggml_cuda_fattn_tile_q8_0_native() in fattn.cu, which skips
-    // the shadow reservation for Q->ne[1] > 2: small-Q ops (prompt tails, MTP verify) must not
-    // fall through to f16 call sites that write the shadow into unreserved memory.
+    // Keep this dispatch in sync with ggml_cuda_fattn_tile_q8_0_native() in fattn.cu, which decides
+    // where the shadow is reserved: shapes that do not enter the native launch below must not fall
+    // through to f16 call sites that write the shadow into unreserved memory.
     if constexpr (!bias_indexed) {
         if constexpr (DKQ <= 256) {
             constexpr int cols_per_block = DKQ <= 128 ? 64 : 32;
             constexpr uint32_t cfg_hip = ggml_cuda_fattn_tile_get_config_amd(DKQ, DV, cols_per_block);
             if constexpr (cfg_hip != 0) {
-                if (Q->ne[1] > 2) {
+                if (Q->ne[1] >= 1) {
                     bool launched = false;
                     // Pick the same tile width the f16 cascade below would pick: shared geometry
                     // (nbatch_fa) keeps the KV chunk split identical, so native and convert stays
@@ -1523,22 +1525,22 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
                     // (ported from milpster/gfx906-llama-cpp 2da432a72)
                     const int64_t nq = Q->ne[1];
                     if (nq > (DKQ <= 128 ? 32 : 16)/ncols2) {
-                        launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, cols_per_block>(ctx, dst);
+                        launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, use_kv_rows, cols_per_block>(ctx, dst, native_decode);
                     } else if (nq > 8/ncols2) {
                         if constexpr (ncols2 <= 16) {
-                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, 16>(ctx, dst);
+                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, use_kv_rows, 16>(ctx, dst, native_decode);
                         }
                     } else if (nq > 4/ncols2) {
                         if constexpr (ncols2 <= 8) {
-                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, 8>(ctx, dst);
+                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, use_kv_rows, 8>(ctx, dst, native_decode);
                         }
                     } else if (nq > 2/ncols2) {
                         if constexpr (ncols2 <= 4) {
-                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, 4>(ctx, dst);
+                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, use_kv_rows, 4>(ctx, dst, native_decode);
                         }
                     } else {
                         if constexpr (ncols2 <= 2) {
-                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, 2>(ctx, dst);
+                            launched = launch_fattn_tile_vega_native<DKQ, DV, ncols2, use_logit_softcap, use_kv_rows, 2>(ctx, dst, native_decode);
                         }
                     }
                     if (launched) {

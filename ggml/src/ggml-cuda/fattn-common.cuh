@@ -79,7 +79,7 @@ inline bool ggml_cuda_fattn_auto_native(const int device, const ggml_tensor * ds
     return native;
 }
 
-inline bool ggml_cuda_fattn_use_native_tile(const int device, const ggml_tensor * dst) {
+inline bool ggml_cuda_fattn_use_native_tile(const int device, const ggml_tensor * dst, const bool native_decode = false) {
     switch (ggml_cuda_fattn_path()) {
         case GGML_CUDA_FATTN_PATH_FORCE_CONVERT:
             return false;
@@ -87,6 +87,12 @@ inline bool ggml_cuda_fattn_use_native_tile(const int device, const ggml_tensor 
             return true;
         default:
             break;
+    }
+
+    // decode: the f16 shadow would be rewritten once per token, always dequantize in the kernel.
+    // The caller sets this only when the native loaders apply to the KV types (fattn.cu).
+    if (native_decode) {
+        return true;
     }
 
     static ggml_cuda_fattn_decisions decisions;
@@ -105,6 +111,28 @@ inline bool ggml_cuda_fattn_use_native_tile(const int device, const ggml_tensor 
 #define FATTN_KQ_STRIDE       256
 #define HALF_MAX_HALF         __float2half(65504.0f/2) // Use neg. of this instead of -INFINITY to initialize KQ max vals to avoid NaN upon subtraction.
 #define SOFTMAX_FTZ_THRESHOLD -20.0f                   // Softmax exp. of values smaller than this are flushed to zero to avoid NaNs.
+
+// Decode (Q->ne[1] <= 2) with quantized K/V: the in-kernel dequant tile stores K/V as f16 in LDS, so
+// it pays the dequant once per Q column of the tile. It therefore only beats the VEC kernel (which
+// dots int8 directly) when the tile is grouped at least 4 Q columns wide. Measured on gfx906,
+// native tile vs VEC at 16k depth: gqa 8 (ncols2 8) +4.9%, gqa 4 (ncols2 4) +7.0%,
+// gqa 6 (ncols2 2) -19% and -35% at 60k.
+inline bool ggml_cuda_fattn_decode_use_tile(const ggml_tensor * dst) {
+    const ggml_tensor * Q       = dst->src[0];
+    const ggml_tensor * K       = dst->src[1];
+    const ggml_tensor * mask    = dst->src[3];
+    const ggml_tensor * kv_rows = dst->src[5];
+
+    float max_bias = 0.0f;
+    memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
+
+    // with kv_rows the kernel iterates over the mask columns
+    const int64_t n_kv = kv_rows ? kv_rows->ne[0] : K->ne[1];
+    if (!(mask && mask->ne[2] == 1 && max_bias == 0.0f && n_kv % FATTN_KQ_STRIDE == 0)) {
+        return false; // no GQA grouping, the tile would re-read K/V per Q head
+    }
+    return Q->ne[2] % K->ne[2] == 0 && (Q->ne[2] / K->ne[2]) % 4 == 0;
+}
 
 // log(2) = 0.6931, by adding this to the KQ maximum used for the softmax the numerical range representable
 //     by the VKQ accumulators is effectively being shifted up by a factor of 2.
