@@ -11,6 +11,13 @@ set -euo pipefail
 # older configure would survive a change of the default in ggml/CMakeLists.txt. Unbinding it makes
 # the CMakeLists default authoritative on every configure.
 
+# ccache via the compiler launcher variables, as GGML_CCACHE only sets
+# RULE_LAUNCH_COMPILE (Makefiles generator), which Ninja ignores.
+CCACHE_LAUNCHER=
+if command -v ccache &>/dev/null; then
+    CCACHE_LAUNCHER=ccache
+fi
+
 HIPCXX=/opt/rocm-7.2.4/lib/llvm/bin/clang
 HIP_PATH=/opt/rocm-7.2.4
 
@@ -21,6 +28,9 @@ HIPCXX="$HIPCXX" HIP_PATH="$HIP_PATH" \
         -DCMAKE_HIP_FLAGS="-isystem /opt/rocm-7.2.4/include" \
         -DCMAKE_SHARED_LINKER_FLAGS="-L/opt/rocm-7.2.4/lib" \
         -DCMAKE_EXE_LINKER_FLAGS="-L/opt/rocm-7.2.4/lib" \
+        -DCMAKE_C_COMPILER_LAUNCHER="$CCACHE_LAUNCHER" \
+        -DCMAKE_CXX_COMPILER_LAUNCHER="$CCACHE_LAUNCHER" \
+        -DCMAKE_HIP_COMPILER_LAUNCHER="$CCACHE_LAUNCHER" \
         -U GGML_CUDA_FA_QUANTS \
         -DGGML_HIP=ON \
         -DGGML_HIP_GRAPHS=ON \
