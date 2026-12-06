@@ -397,8 +397,9 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile_q8_0(
         half2 * const __restrict__ tile_KV, const int stride_KV, const int i_sup) {
     static_assert(J % 32 == 0, "bad J");
 
-    constexpr int nb  = J/32; // q8_0 blocks per row
-    constexpr int tot = I*nb;
+    // J == 0 only occurs in the dead nbatch_K_last == 0 instantiation, keep the division defined
+    constexpr int nb  = J > 0 ? J/32 : 1; // q8_0 blocks per row
+    constexpr int tot = J > 0 ? I*nb : 0;
 
     const int t = threadIdx.y*warp_size + threadIdx.x;
 
@@ -453,8 +454,9 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile_q8_0(
         float * const __restrict__ tile_KV, const int stride_KV, const int i_sup) {
     static_assert(J % 32 == 0, "bad J");
 
-    constexpr int nb  = J/32; // q8_0 blocks per row
-    constexpr int tot = I*nb;
+    // J == 0 only occurs in the dead nbatch_K_last == 0 instantiation, keep the division defined
+    constexpr int nb  = J > 0 ? J/32 : 1; // q8_0 blocks per row
+    constexpr int tot = J > 0 ? I*nb : 0;
 
     const int t = threadIdx.y*warp_size + threadIdx.x;
 
@@ -500,8 +502,9 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile_q4_0(
         half2 * const __restrict__ tile_KV, const int stride_KV, const int i_sup) {
     static_assert(J % 32 == 0, "bad J");
 
-    constexpr int nb  = J/32; // q4_0 blocks per row
-    constexpr int tot = I*nb;
+    // J == 0 only occurs in the dead nbatch_K_last == 0 instantiation, keep the division defined
+    constexpr int nb  = J > 0 ? J/32 : 1; // q4_0 blocks per row
+    constexpr int tot = J > 0 ? I*nb : 0;
 
     const int t = threadIdx.y*warp_size + threadIdx.x;
 
@@ -561,8 +564,9 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile_q4_0(
         float * const __restrict__ tile_KV, const int stride_KV, const int i_sup) {
     static_assert(J % 32 == 0, "bad J");
 
-    constexpr int nb  = J/32; // q4_0 blocks per row
-    constexpr int tot = I*nb;
+    // J == 0 only occurs in the dead nbatch_K_last == 0 instantiation, keep the division defined
+    constexpr int nb  = J > 0 ? J/32 : 1; // q4_0 blocks per row
+    constexpr int tot = J > 0 ? I*nb : 0;
 
     const int t = threadIdx.y*warp_size + threadIdx.x;
 
