@@ -1594,8 +1594,137 @@ Two measurement gotchas that cost time and are worth remembering:
   search path they pick `libamdhip64.so.5` from `/lib/x86_64-linux-gnu` and abort with
   "free(): invalid pointer" inside `hipGetDevice`.
 
+## q8_0 KV Decode Attention: in-kernel dequant tile instead of VEC (2026-12-06, working tree, not committed)
+
+Motivation: a 27B Q2_0 (qwen35 hybrid, gqa 6) with `-ctk/-ctv q8_0` lost 40% of its decode speed
+between 8k and 60k context, from 50 to 30 t/s. The Q2_0 repack kernels are context independent, so
+the loss had to be attention: at 60k the q8_0 K/V read is 2.2 GB per token on that model, and with
+`Q->ne[1] <= 2` the dispatch took the VEC kernel unconditionally (`fattn.cu` GCN quantized branch,
+`fattn.cu:844`), the kernel that reads K/V once per Q head. The in-kernel dequant tile that already
+existed for prefill (`Q->ne[1] > 2`) was unreachable at decode for two independent reasons: the
+`Q->ne[1] > 2` predicate, and `ggml_cuda_fattn_auto_native()` preferring an f16 shadow, which at
+decode would be rewritten once per token.
+
+Changes (3 files):
+
+- `fattn.cu:842-855` and `fattn.cu:964-973`: decode (`Q->ne[1] <= 2`) selects the native tile when
+  the dequant loaders apply, without consulting the shadow policy. The shadow reservation in
+  `ggml_cuda_flash_attn_ext_get_alloc_size()` uses the same expression, so no shadow is reserved and
+  none is written.
+- `fattn-common.cuh:82-99`: `ggml_cuda_fattn_use_native_tile(device, dst, native_decode)`; the
+  `GGML_CUDA_FATTN_PATH` env keeps its meaning (`force_convert` = old VEC path).
+- `fattn-common.cuh:120-138`: `ggml_cuda_fattn_decode_use_tile()` - decode only uses the tile when it
+  will be grouped at least 4 Q columns wide (`gqa_ratio % 4 == 0` and the usual GQA conditions). See
+  the geometry table below; at `ncols2 <= 2` the tile loses.
+- `fattn-tile.cuh:1435-1547`: the native launch cascade is reachable at `Q->ne[1] >= 1` and it now
+  forwards `use_kv_rows` into the kernel instantiation. This second part is a **latent bug fix**: the
+  native launch hardcoded `use_kv_rows = false`, and it advanced the K/V base pointer by the row
+  offset *and* applied the row list inside the loader, so any `kv_rows` op that reached it read the
+  wrong rows. Unreachable before (the AUTO policy always chose f16-convert for `Q->ne[1] > 2`), which
+  is why `test-backend-ops` had 4 failures (`hs=64,nh=4,gqa=2,kv=768,q8_0`, nb 1/2) as soon as
+  decode could reach it.
+- `fattn-tile.cuh:626-640,930-950`: the gather variants take the head base as the pointer; the row
+  list indexes the cache directly (the f16 loaders always worked this way).
+- `fattn-tile.cuh:401,458,506,568`: the tile loaders keep the `J == 0` division defined. `nbatch_K_last
+  = DKQ % nbatch_K` is 0 for the shapes where `nbatch_K` divides `DKQ`, the corresponding template is
+  still instantiated (the call is guarded by `if (nbatch_K_last > 0)`) and clang reports
+  `-Wdivision-by-zero` for it on every build. Dead code, but the warning drowns real ones.
+- `ggml/CMakeLists.txt:208`: `bf16-bf16` and `f8_e4m3-f8_e4m3` dropped from the default
+  `GGML_CUDA_FA_QUANTS` list, leaving `q4_0-q4_0;q8_0-q8_0;f16-f16`. BF16 K/V is converted to an f16
+  shadow for the kernel anyway; FP8 E4M3 needs hardware fp8 that gfx906 does not have (every
+  conversion goes through the emulated `convert.cu` cases) and it exists upstream for the
+  DeepSeek/GLM-class models that carry per-tensor `k_cache_s`/`v_cache_s` scales, not as a general
+  "pick your KV type" option. Requesting either combination still works:
+  `ggml_cuda_flash_attn_ext_vec()` falls back to the f16-f16 instance with a one-time warning.
+  `build-llamacpp-rocm.sh` passes `-U GGML_CUDA_FA_QUANTS` so the cached value of an older configure
+  cannot survive the change of the default.
+
+Measured, `llama-bench`, Pro VII, `-fa on -ctk q8_0 -ctv q8_0 -p 0 -n 64`, e2e tg t/s (d=0 is
+unchanged by any of this):
+
+| model (gqa -> ncols2) | depth | VEC (`force_convert`) | native tile | f16 KV | native vs VEC |
+|---|---|---:|---:|---:|---:|
+| Spark 4B (gqa 4 -> 4) | 4096 | 95.29 | **98.69** | 110.62 | +3.6% |
+| Spark 4B | 8192 | 89.63 | **93.50** | 105.98 | +4.3% |
+| Spark 4B | 16384 | 80.47 | **86.06** | 101.83 | +7.0% |
+| Spark 4B | 32768 | 66.77 | **72.77** | 93.60 | +9.0% |
+| Qwen3.5-9B (gqa 8 -> 8) | 8192 | 77.90 | **80.09** | - | +2.8% |
+| Qwen3.5-9B | 16384 | 71.23 | **74.69** | - | +4.9% |
+| Ternary-Bonsai-2.5-27B (gqa 6 -> 2) | 16384 | 30.98 | 29.26 | - | **-5.5%** |
+| Ternary-Bonsai-2.5-27B | 60000 | 23.67 | 14.09 | - | **-40%** |
+
+The win scales with `ncols2`, as expected: the dequant writes an f16 LDS tile that is paid once per
+Q column of the block, so a 4-column tile amortizes it 4x better than a 2-column one, while at
+`ncols2 = 1` (no GQA grouping) it re-reads K/V per Q head. Hence the `gqa_ratio % 4 == 0` gate; gqa 6
+(ncols2 2) and ungrouped shapes keep their previous kernel. The 27B at 60k also shows why the gate
+matters: the same model improved 22.6 -> 23.7 t/s before the gate existed, i.e. the *prefill-oriented*
+tile was being applied to decode where it is 40% slower.
+
+Not parity with f16 yet: 7-15% behind on gqa 4 at 8k-32k, 3-5% on gqa 8. The remaining gap is the
+dequant itself: per 32 weights the f16 tile issues 16 `v_dot2` and nothing else, the q8_0 tile issues
+the same 16 `v_dot2` plus ~48 conversion ops (16 int->f16, 16 pack, 16 `hmul2`) and expands to the same
+f16 LDS tile. At these depths the kernel is not bandwidth bound, so halving the global bytes does not
+pay for the conversion. Closing it needs `v_dot4_i32_i8` on an int8 LDS tile (no conversion, 4 MAC per
+instruction, half the LDS), which changes the PV accumulation too (P must be quantized per row, V per
+32-block scale folded after the dot) - see the open item below.
+
+Rejected in this round (all measured on Spark 4B, `-d 8192 -n 64`, e2e vs the 103.3-103.7 t/s of the
+current loader):
+
+| change | result |
+|---|---|
+| dequant loaders store 16 B per thread (one 8-value chunk) instead of one q8_0 block, so a warp writes a contiguous 512 B run; motivated by the V tile's 16-way LDS bank conflict on the block-per-thread store | **-6%** (97.0-98.2). Store conflicts are not the limiter |
+| same, plus per-lane rotated store order to spread the 4 bank groups | **-5%**, and the same pattern lost on the q4_0 loader |
+| `q8_0` K + f16 V native launch (diagnostic, split the K and V cost) | K side is *cheaper* than f16 K; the penalty is on the V side. Removed again; asymmetric KV is not a target |
+
+Side findings worth keeping:
+
+- The per-op `GFXPROF` difference protocol (FA `tot_ms` at `-n 1` vs `-n 129`) is unusable once
+  prefill and decode can take different kernels: the fill's kernel changes with
+  `GGML_CUDA_FATTN_PATH`, so the subtraction no longer cancels. Use e2e tg for this comparison.
+- Session drift on this box is 5-10% once the GPU has been busy for an hour (a Minecraft launcher
+  on the CPU makes it worse); interleave the variants and compare ratios within one session.
+- On the 27B (`qwen35`, 17 attention layers, no SWA) the KV row list is not a multiple of
+  `FATTN_KQ_STRIDE` (`n_kv = 16416` at `-d 16384`), so `gqa_opt_applies` is false, `ncols2 = 1`, and
+  the tile falls back to converting all of K/V to an f16 shadow once per token. That is the
+  pre-existing path (30.98 t/s at 16k) and it beats the in-kernel dequant at `ncols2 = 1`
+  (29.26 t/s), which is another reason the gate keys on the grouping rather than on the types.
+
+Validation: `test-backend-ops -b ROCm0 -o FLASH_ATTN_EXT` 4539/4539 OK; PPL on Spark 4B with
+`-ctk/-ctv q8_0` (c 1024, 2 chunks) identical on both paths, `22.3945 +/- 2.51249`; `llama-bench`
+smoke pass on 0.8B/4B/9B/27B. Not validated: an MTP server run (speculative verify batches exercise
+`Q->ne[1] == 2`, which now also takes the native tile, and the `kv_rows` fix above changes exactly the
+paths MTP uses - see the 2026-11-12 conv-step note for why that matters), and a long-context
+sampled-text determinism check.
+
+Open items, in order of expected return:
+
+1. int8/dp4a tile path for q8_0 K/V (both KQ and PV) - the only way to reach f16 parity, and it
+   should pass it given the byte savings. `V_DOT8_I32_I4` (int4) is a separate, larger question, see
+   the int4 section above.
+2. `ncols2 = gqa_ratio` support for gqa ratios that are not powers of two (6 is common: any model
+   with 24/4 heads). Needs config rows for the non-power-of-two `ncols` values the `ncols1` cascade
+   instantiates (`64/6`, `32/6`, `16/6`, `8/6`) or a compile-time guard per cascade arm; then the
+   27B-class geometry reads K/V once per block instead of 3x and can use the tile at all.
+3. Pad the KV row list to `FATTN_KQ_STRIDE` so hybrid models without SWA get `ncols2 >= 2` at decode
+   instead of the per-token f16 shadow.
+
+Reproduce:
+
+```sh
+./build-llamacpp-rocm.sh   # only build path, all cores
+llama-bench -m Spark-X2.6-4B-Q8_0.gguf -fa on -ctk q8_0 -ctv q8_0 -p 0 -d 8192 -n 64 -r 2
+GGML_CUDA_FATTN_PATH=force_convert llama-bench ... # old VEC path
+./build/bin/test-backend-ops -b ROCm0 -o FLASH_ATTN_EXT
+```
+
 ## Maintaining This Document
 
+- Build with `./build-llamacpp-rocm.sh` and nothing else, with all threads (`-j$(nproc)`, which the
+  script already uses). Never hand-run a partial `cmake --build build -j<n>` with a reduced `-j` or a
+  single target: the HIP template instances dominate the build time and a reduced or partial build
+  silently leaves the kernels that were not recompiled stale, which is how a source change gets
+  measured against an old binary.
 - Edit this file on every `git push` to `gfx906/mi50-optimization` or `origin/master` sync.
 - Three places move together: the **Snapshot** (base, commit count, published tip), the **Commit
   Inventory** (one row per commit, oldest first) and the **Update Log** (one bullet per date, newest
