@@ -7,6 +7,10 @@ set -euo pipefail
 # -L /opt libs before Ubuntu's /usr libs, or the driver's -lamdhip64 resolves
 #   to Ubuntu's libamdhip64.so.5 and both HIP runtimes get loaded (comgr crash).
 
+# -U GGML_CUDA_FA_QUANTS: the FA kernel instance list is a CACHE variable, so a value cached by an
+# older configure would survive a change of the default in ggml/CMakeLists.txt. Unbinding it makes
+# the CMakeLists default authoritative on every configure.
+
 HIPCXX=/opt/rocm-7.2.4/lib/llvm/bin/clang
 HIP_PATH=/opt/rocm-7.2.4
 
@@ -17,6 +21,7 @@ HIPCXX="$HIPCXX" HIP_PATH="$HIP_PATH" \
         -DCMAKE_HIP_FLAGS="-isystem /opt/rocm-7.2.4/include" \
         -DCMAKE_SHARED_LINKER_FLAGS="-L/opt/rocm-7.2.4/lib" \
         -DCMAKE_EXE_LINKER_FLAGS="-L/opt/rocm-7.2.4/lib" \
+        -U GGML_CUDA_FA_QUANTS \
         -DGGML_HIP=ON \
         -DGGML_HIP_GRAPHS=ON \
         -DGPU_TARGETS=gfx906 \
