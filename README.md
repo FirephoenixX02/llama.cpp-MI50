@@ -30,6 +30,9 @@ digest and the register/LDS audit tool are in [MI50_ISA_OPTIMIZATION_NOTES.md](M
   top-k for 256/512 experts.
 - **Fixes**: `FILL`/`TRI`/`DIAG` `supports_op` gate, HIP graph kernel-set guard, `ssm_conv` OOB
   read, FATTN mask row stride, `-fgpu-flush-denormals-to-zero` removed (MMQ MXFP4 memory ordering).
+- **GDN prologue**: upstream's fused q/k-norm + beta + gate instance of `gated_delta_net_cuda` is
+  2.2x the plain kernel on gfx906, so the fork keeps it off the multi-token path (prefill +17% on the
+  0.8B, +6.5% on the 9B) and only uses it for single-token decode.
 
 ## Measurements on an MI50 (gfx906)
 
@@ -39,46 +42,65 @@ for each cell; the numbers below are the best of the two.
 
 | Model | Quant | Test | upstream `9aeaa889c` | this fork | Delta |
 |-------|-------|------|---------------------:|----------:|------:|
-| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 766.33 | 952.50 | +24.3% |
-| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 75.95 | 97.20 | +28.0% |
-| Qwen3.5-0.8B | BF16 | pp512 | 4057.37 | 5801.22 | +43.0% |
-| Qwen3.5-0.8B | BF16 | tg128 | 222.28 | 228.17 | +2.6% |
-| Spark-X2.6-4B | Q8_0 | pp512 | 1646.32 | 2207.59 | +34.1% |
-| Spark-X2.6-4B | Q8_0 | tg128 | 115.54 | 124.27 | +7.6% |
+| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 774.24 | 1008.87 | +30.3% |
+| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 76.64 | 97.62 | +27.4% |
+| Qwen3.5-9B | UD-Q2_K_XL | pp512 | 637.90 | 915.75 | +43.6% |
+| Qwen3.5-9B | UD-Q2_K_XL | tg128 | 79.35 | 94.59 | +19.6% |
+| Qwen3.5-0.8B | BF16 | pp512 | 4055.45 | 6819.11 | +68.1% |
+| Qwen3.5-0.8B | BF16 | tg128 | 222.29 | 227.80 | +2.5% |
+| Spark-X2.6-4B | Q8_0 | pp512 | 1656.74 | 2205.01 | +33.1% |
+| Spark-X2.6-4B | Q8_0 | tg128 | 116.08 | 125.17 | +7.8% |
 
 Tokens per second, all layers offloaded. Both rounds of every row, plus the batched runs below,
 are in [FORK_TRACKING.md](FORK_TRACKING.md#benchmark-vs-upstream-master-2026-12-10).
 
 ### Batched decode, 1-12 requests
 
-`llama-batched-bench -ngl 99 -fa 1 -c 6144 -npp 128 -ntg 128 -npl 1,2,4,8,12`, fork build only
-(the baseline worktree was reused for the single-stream table instead). S_PP / S_TG are the
-aggregate t/s over the batch, `T` the wall time.
+`llama-batched-bench -ngl 99 -fa 1 -c 12288 -npp 128 -ntg 128 -npl 1,2,4,8,12`, same two builds and
+session as above. S_PP / S_TG are the aggregate t/s over the batch; every row holds the KV cache at
+the same 256 tokens per slot, so the rows are comparable.
 
 **Qwen3.5-0.8B BF16**
 
-| B | S_PP t/s | S_TG t/s | S t/s | T s |
-|--:|---------:|---------:|------:|----:|
-| 1 | 1819.58 | 221.41 | 394.79 | 0.648 |
-| 2 | 4871.64 | 372.98 | 692.90 | 0.739 |
-| 4 | 6106.51 | 475.15 | 881.70 | 1.161 |
-| 8 | 6004.49 | 458.45 | 851.86 | 2.404 |
-| 12 | 6111.15 | 621.84 | 1128.81 | 2.721 |
+| B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
+|--:|--------------:|----------:|------:|--------------:|----------:|------:|
+| 1 | 373.65 | 2693.21 | +620.8% | 221.60 | 225.02 | +1.5% |
+| 2 | 3734.83 | 5427.64 | +45.3% | 372.05 | 379.58 | +2.0% |
+| 4 | 4282.83 | 6907.16 | +61.3% | 461.07 | 472.05 | +2.4% |
+| 8 | 4489.00 | 6782.27 | +51.1% | 446.71 | 458.26 | +2.6% |
+| 12 | 4276.96 | 6833.62 | +59.8% | 366.90 | 625.74 | +70.5% |
+
+**Qwen3.5-9B UD-Q2_K_XL**
+
+| B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
+|--:|--------------:|----------:|------:|--------------:|----------:|------:|
+| 1 | 589.72 | 699.52 | +18.6% | 79.08 | 92.43 | +16.9% |
+| 2 | 653.54 | 850.68 | +30.2% | 126.36 | 133.89 | +5.9% |
+| 4 | 648.69 | 914.22 | +40.9% | 169.29 | 167.64 | -1.0% |
+| 8 | 656.40 | 911.53 | +38.9% | 225.21 | 194.66 | -13.6% |
+| 12 | 641.65 | 873.64 | +36.2% | 245.83 | 238.58 | -2.9% |
 
 **Spark-X2.6-4B Q8_0**
 
-| B | S_PP t/s | S_TG t/s | S t/s | T s |
-|--:|---------:|---------:|------:|----:|
-| 1 | 1713.73 | 124.01 | 231.29 | 1.107 |
-| 2 | 2082.44 | 205.78 | 374.54 | 1.367 |
-| 4 | 2316.31 | 300.55 | 532.06 | 1.925 |
-| 8 | 2337.66 | 329.80 | 578.05 | 3.543 |
-| 12 | 2156.13 | 309.79 | 541.75 | 5.671 |
+| B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
+|--:|--------------:|----------:|------:|--------------:|----------:|------:|
+| 1 | 1505.01 | 1700.79 | +13.0% | 115.62 | 121.30 | +4.9% |
+| 2 | 1670.10 | 2095.44 | +25.5% | 202.79 | 205.99 | +1.6% |
+| 4 | 1714.05 | 2306.04 | +34.5% | 310.44 | 305.17 | -1.7% |
+| 8 | 1700.77 | 2292.89 | +34.8% | 263.10 | 328.22 | +24.8% |
+| 12 | 1675.88 | 2122.84 | +26.7% | 395.14 | 310.38 | -21.5% |
 
-Decode scales to 12 slots on the 0.8B (221 -> 622 t/s aggregate, 2.8x) and flattens after B=8 on
-the 4B, where 4.07 GiB of repacked weights and the 12-slot KV window compete for the 16 GiB card.
-`-c 6144` divides the window by `n_seq_max`, so B=12 runs a 512-token window: use `-c 12288` for a
-constant 1024.
+Prefill leads by 45-62% (0.8B, B >= 2) and 13-35% (4B). Ignore the B=1 prefill delta (+620%): it is a
+first-batch one-time cost in the upstream build (0.34 s vs 0.05 s for 128 tokens), almost certainly a
+bug there rather than throughput, so it is not representative. Decode leads by 1.5-2.6% at
+B <= 8 on the 0.8B and 1.6-25% on the 4B, and the 0.8B keeps scaling to 12 slots (225 -> 626 t/s,
+2.8x). The 9B Q2_K is the case where the fork's batched decode loses (+17% at B=1, +6% at B=2, then -1% /
+-14% / -3% at B=4/8/12) while its prefill keeps +19-41%: the Q2 matvec is the one repacked kernel
+without a batched `ncols` variant, so with several slots the weights are streamed per slot instead of
+once per batch - single-stream decode is +19.6%, so the loss is concurrency-only. The 4B B=12 row is
+the other cell where upstream wins (395 vs 310 t/s): with the KV per slot
+held at 256 tokens this is a column-count effect, upstream's mmvq still gains from 12 slots while the
+fork's per-slot repacked decode kernels flatten after B=8.
 
 ## Build on gfx906
 
