@@ -74,11 +74,11 @@ the same 256 tokens per slot, so the rows are comparable.
 
 | B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
 |--:|--------------:|----------:|------:|--------------:|----------:|------:|
-| 1 | 589.72 | 699.52 | +18.6% | 79.08 | 92.43 | +16.9% |
-| 2 | 653.54 | 850.68 | +30.2% | 126.36 | 133.89 | +5.9% |
-| 4 | 648.69 | 914.22 | +40.9% | 169.29 | 167.64 | -1.0% |
-| 8 | 656.40 | 911.53 | +38.9% | 225.21 | 194.66 | -13.6% |
-| 12 | 641.65 | 873.64 | +36.2% | 245.83 | 238.58 | -2.9% |
+| 1 | 582.72 | 693.71 | +19.0% | 78.16 | 92.63 | +18.5% |
+| 2 | 647.18 | 854.52 | +32.0% | 124.42 | 153.66 | +23.5% |
+| 4 | 642.75 | 910.02 | +41.6% | 167.72 | 206.38 | +23.1% |
+| 8 | 654.51 | 908.62 | +38.8% | 223.20 | 259.51 | +16.3% |
+| 12 | 640.19 | 878.41 | +37.2% | 243.31 | 237.49 | -2.4% |
 
 **Spark-X2.6-4B Q8_0**
 
@@ -94,11 +94,10 @@ Prefill leads by 45-62% (0.8B, B >= 2) and 13-35% (4B). Ignore the B=1 prefill d
 first-batch one-time cost in the upstream build (0.34 s vs 0.05 s for 128 tokens), almost certainly a
 bug there rather than throughput, so it is not representative. Decode leads by 1.5-2.6% at
 B <= 8 on the 0.8B and 1.6-25% on the 4B, and the 0.8B keeps scaling to 12 slots (225 -> 626 t/s,
-2.8x). The 9B Q2_K is the case where the fork's batched decode loses (+17% at B=1, +6% at B=2, then -1% /
--14% / -3% at B=4/8/12) while its prefill keeps +19-41%: the Q2 matvec is the one repacked kernel
-without a batched `ncols` variant, so with several slots the weights are streamed per slot instead of
-once per batch - single-stream decode is +19.6%, so the loss is concurrency-only. The 4B B=12 row is
-the other cell where upstream wins (395 vs 310 t/s): with the KV per slot
+2.8x). The 9B Q2_K decode was the one batched loss here (-14% at B=8) until `a0b37e5d6` gave the Q2 matvec
+a batched `ncols` kernel (same-build A/B: B8 181 -> 240 t/s); it now leads by 16-24% up to B=8 and
+B=12 runs as 8+4 column chunks, within 3% of upstream. The 4B B=12 row is the remaining cell where
+upstream wins (395 vs 310 t/s): with the KV per slot
 held at 256 tokens this is a column-count effect, upstream's mmvq still gains from 12 slots while the
 fork's per-slot repacked decode kernels flatten after B=8.
 
