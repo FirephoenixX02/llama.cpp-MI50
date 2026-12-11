@@ -425,6 +425,19 @@ static ggml_cuda_gdn_mma_args ggml_cuda_gdn_mma_args_from_tensor(const ggml_tens
 
 bool ggml_cuda_gated_delta_net_prologue_supported(int device, const ggml_tensor * dst, const ggml_cuda_gated_delta_net_fused_cache & cache) {
     const ggml_tensor * v = dst->src[2];
+
+    // GCN: for a multi-token batch the prologue instance runs 2.2x the plain kernel (60 vs 44 VGPR,
+    // gfx906) and costs more than the separate norm/beta/gate launches it replaces; single-token decode
+    // still wins from the saved launches. GGML_CUDA_GDN_PROLOGUE=1/-0 forces it on/off.
+    if (GGML_CUDA_CC_IS_GCN(ggml_cuda_info().devices[device].cc)) {
+        static const int force = [] {
+            const char * s = getenv("GGML_CUDA_GDN_PROLOGUE");
+            return s != nullptr ? atoi(s) : -1;
+        }();
+        if (force == 0 || (force < 0 && v->ne[2] > 1)) {
+            return false;
+        }
+    }
     if (v->ne[0] != 128 || dst->src[3]->ne[0] != 1 || ggml_get_op_params_i32(dst, 0) > 1) {
         return false;
     }
