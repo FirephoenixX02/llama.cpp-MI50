@@ -4,7 +4,7 @@
 
 **ROCm/HIP optimizations for AMD Vega20 (Radeon Pro VII, MI50, MI60)**
 
-`FirephoenixX02/llama.cpp-MI50` / branch `gfx906/mi50-optimization` / rebased onto upstream `616c931e4` (2026-11-30) / MIT
+`FirephoenixX02/llama.cpp-MI50` / branch `gfx906/mi50-optimization` / rebased onto upstream `9aeaa889c` (2026-12-10) / MIT
 
 </div>
 
@@ -34,18 +34,51 @@ digest and the register/LDS audit tool are in [MI50_ISA_OPTIMIZATION_NOTES.md](M
 ## Measurements on an MI50 (gfx906)
 
 `llama-bench -m <model>` with default flags, 5 reps, one Radeon Pro VII, ROCm 7.2.4. The baseline
-is the upstream commit this branch is rebased onto, built with the same script.
+is the upstream commit this branch is rebased onto, built with the same script. Two rounds were run
+for each cell; the numbers below are the best of the two.
 
-| Model | Quant | Test | upstream `616c931e4` | this fork | Delta |
+| Model | Quant | Test | upstream `9aeaa889c` | this fork | Delta |
 |-------|-------|------|---------------------:|----------:|------:|
-| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 807.45 +- 6.49 | 1027.48 +- 4.39 | +27.2% |
-| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 74.83 +- 0.12 | 96.30 +- 0.05 | +28.7% |
-| Qwen3.5-0.8B | BF16 | pp512 | 4501.22 +- 113.53 | 6760.73 +- 512.18 | +50.2% |
-| Qwen3.5-0.8B | BF16 | tg128 | 210.46 +- 0.87 | 220.74 +- 1.36 | +4.9% |
-| Spark-X2.6-4B | Q8_0 | pp512 | 1654.70 +- 18.76 | 2231.55 +- 30.44 | +34.9% |
-| Spark-X2.6-4B | Q8_0 | tg128 | 115.01 +- 0.32 | 125.70 +- 0.39 | +9.3% |
+| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 766.33 | 952.50 | +24.3% |
+| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 75.95 | 97.20 | +28.0% |
+| Qwen3.5-0.8B | BF16 | pp512 | 4057.37 | 5801.22 | +43.0% |
+| Qwen3.5-0.8B | BF16 | tg128 | 222.28 | 228.17 | +2.6% |
+| Spark-X2.6-4B | Q8_0 | pp512 | 1646.32 | 2207.59 | +34.1% |
+| Spark-X2.6-4B | Q8_0 | tg128 | 115.54 | 124.27 | +7.6% |
 
-Tokens per second, all layers offloaded.
+Tokens per second, all layers offloaded. Both rounds of every row, plus the batched runs below,
+are in [FORK_TRACKING.md](FORK_TRACKING.md#benchmark-vs-upstream-master-2026-12-10).
+
+### Batched decode, 1-12 requests
+
+`llama-batched-bench -ngl 99 -fa 1 -c 6144 -npp 128 -ntg 128 -npl 1,2,4,8,12`, fork build only
+(the baseline worktree was reused for the single-stream table instead). S_PP / S_TG are the
+aggregate t/s over the batch, `T` the wall time.
+
+**Qwen3.5-0.8B BF16**
+
+| B | S_PP t/s | S_TG t/s | S t/s | T s |
+|--:|---------:|---------:|------:|----:|
+| 1 | 1819.58 | 221.41 | 394.79 | 0.648 |
+| 2 | 4871.64 | 372.98 | 692.90 | 0.739 |
+| 4 | 6106.51 | 475.15 | 881.70 | 1.161 |
+| 8 | 6004.49 | 458.45 | 851.86 | 2.404 |
+| 12 | 6111.15 | 621.84 | 1128.81 | 2.721 |
+
+**Spark-X2.6-4B Q8_0**
+
+| B | S_PP t/s | S_TG t/s | S t/s | T s |
+|--:|---------:|---------:|------:|----:|
+| 1 | 1713.73 | 124.01 | 231.29 | 1.107 |
+| 2 | 2082.44 | 205.78 | 374.54 | 1.367 |
+| 4 | 2316.31 | 300.55 | 532.06 | 1.925 |
+| 8 | 2337.66 | 329.80 | 578.05 | 3.543 |
+| 12 | 2156.13 | 309.79 | 541.75 | 5.671 |
+
+Decode scales to 12 slots on the 0.8B (221 -> 622 t/s aggregate, 2.8x) and flattens after B=8 on
+the 4B, where 4.07 GiB of repacked weights and the 12-slot KV window compete for the 16 GiB card.
+`-c 6144` divides the window by `n_seq_max`, so B=12 runs a 512-token window: use `-c 12288` for a
+constant 1024.
 
 ## Build on gfx906
 
