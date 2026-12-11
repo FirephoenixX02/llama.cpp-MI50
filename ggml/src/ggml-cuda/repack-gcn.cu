@@ -1114,6 +1114,201 @@ static void launch_mul_mat_vec_q2_repacked(const uint8_t * w, const block_q8_1 *
     }
 }
 
+
+// Batched variant of the Q2 matvec: the 16 B of weight planes per 64-weight unit are read
+// once for NC activation columns instead of once per column. The activation side (72 B per
+// unit per column) and the dot products do not change, so the win is the plane re-read plus
+// one launch set per tensor instead of one per column. Row scales are column independent
+// and hoisted out of the column loop.
+template <ggml_type type, int LPR, int NC>
+static __global__ void __launch_bounds__(256) mul_mat_vec_q2_repacked_ncols(
+        const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
+        float * __restrict__ y, const uint32_t ne0, const uint32_t ne1, const uint32_t x_stride) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    constexpr bool IS_K = type == GGML_TYPE_Q2_K;
+    static_assert(IS_K || type == GGML_TYPE_Q2_0, "unsupported type");
+
+    constexpr int GROUPS = 64 / LPR;
+    constexpr int ROWS   = 2;
+    const int wave = threadIdx.x >> 6;
+    const int lane = threadIdx.x & 63;
+    const int grp  = lane / LPR;
+    const int li   = lane % LPR;
+    const int row0 = blockIdx.x * (4 * GROUPS * ROWS) + wave * (GROUPS * ROWS) + grp * ROWS;
+
+    const uint32_t qrow = (uint32_t) repack_q2_qrow(ne0);
+    const uint32_t nu   = ne0 >> 4;
+    const uint32_t n64  = nu >> 2;
+
+    const uint8_t  * smp = wbase + (size_t) ne1 * qrow;
+    const uint32_t * ddp = reinterpret_cast<const uint32_t *>(smp + (size_t) ne1 * nu);
+    const uint16_t * d2p = reinterpret_cast<const uint16_t *>(smp);
+
+    float acc[NC][ROWS];
+#pragma unroll
+    for (int j = 0; j < NC; j++) {
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {
+            acc[j][r] = 0.0f;
+        }
+    }
+
+    for (uint32_t u = li; u < n64; u += LPR) {
+        uint4    wq[ROWS];
+        uint32_t smv[ROWS] = {};
+        uint32_t ddv[ROWS] = {};
+        uint32_t d2v[ROWS] = {};
+        float    dsc[ROWS][4];
+        float    deff[ROWS][4];
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {
+            const uint32_t row = min(row0 + r, (int) ne1 - 1);
+            wq[r] = reinterpret_cast<const uint4 *>(wbase + (size_t) row * qrow)[u];
+            if constexpr (IS_K) {
+                smv[r] = *reinterpret_cast<const uint32_t *>(smp + (size_t) row * nu + 4 * u);
+                ddv[r] = ddp[(size_t) row * (ne0 >> 8) + (u >> 2)];
+            } else {
+                d2v[r] = d2p[(size_t) row * (ne0 >> 6) + u];
+            }
+        }
+
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {
+            if constexpr (IS_K) {
+                const uint16_t d_bits    = (uint16_t)(ddv[r] & 0xFFFF);
+                const uint16_t dmin_bits = (uint16_t)(ddv[r] >> 16);
+                const float d    = __half2float(*reinterpret_cast<const __half *>(&d_bits));
+                const float dmin = __half2float(*reinterpret_cast<const __half *>(&dmin_bits));
+#pragma unroll
+                for (int m = 0; m < 4; m++) {
+                    const uint32_t sc = (smv[r] >> (8 * m)) & 0xFFu;
+                    dsc[r][m]  = d    * float(sc & 0x0Fu);
+                    deff[r][m] = dmin * float(sc >> 4);
+                }
+            } else {
+                const float d = __half2float(*reinterpret_cast<const __half *>(&d2v[r]));
+#pragma unroll
+                for (int m = 0; m < 4; m++) {
+                    dsc[r][m]  = d;
+                    deff[r][m] = 0.0f;
+                }
+            }
+        }
+
+#pragma unroll
+        for (int j = 0; j < NC; j++) {
+            const block_q8_1 * xb = xq + (size_t) j * x_stride + 2 * u;
+            const float dx0 = __low2float(xb[0].ds);
+            const float dx1 = __low2float(xb[1].ds);
+
+            int   s16[4] = {0, 0, 0, 0};
+            float s32[2] = {0.0f, 0.0f};
+            if constexpr (IS_K) {
+#pragma unroll
+                for (int m = 0; m < 4; m++) {
+                    const int * xq32 = reinterpret_cast<const int *>(xb[m >> 1].qs) + 4 * (m & 1);
+                    int sumi = 0;
+#pragma unroll
+                    for (int k = 0; k < 4; k++) {
+                        sumi = ggml_cuda_dp4a(0x01010101, xq32[k], sumi);
+                    }
+                    s16[m] = sumi;
+                }
+            } else {
+                s32[0] = __high2float(xb[0].ds);
+                s32[1] = __high2float(xb[1].ds);
+            }
+
+#pragma unroll
+            for (int r = 0; r < ROWS; r++) {
+                const uint32_t qa[4] = { wq[r].x, wq[r].y, wq[r].z, wq[r].w };
+#pragma unroll
+                for (int m = 0; m < 4; m++) {
+                    const uint32_t q = qa[m];
+                    const int * xq32 = reinterpret_cast<const int *>(xb[m >> 1].qs) + 4 * (m & 1);
+                    int idot = 0;
+                    idot = ggml_cuda_dp4a((int)( q        & 0x03030303u), xq32[0], idot);
+                    idot = ggml_cuda_dp4a((int)((q >>  2) & 0x03030303u), xq32[1], idot);
+                    idot = ggml_cuda_dp4a((int)((q >>  4) & 0x03030303u), xq32[2], idot);
+                    idot = ggml_cuda_dp4a((int)((q >>  6) & 0x03030303u), xq32[3], idot);
+                    const float dx = (m >> 1) == 0 ? dx0 : dx1;
+                    if constexpr (IS_K) {
+                        acc[j][r] += dx * (dsc[r][m] * float(idot) - deff[r][m] * float(s16[m]));
+                    } else {
+                        acc[j][r] += dsc[r][m] * (dx * float(idot) - ((m & 1) == 0 ? s32[m >> 1] : 0.0f));
+                    }
+                }
+            }
+        }
+    }
+
+#pragma unroll
+    for (int j = 0; j < NC; j++) {
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {
+            const float a = warp_reduce_sum<LPR>(acc[j][r]);
+            if (li == 0 && (row0 + r) < (int) ne1) {
+                y[(size_t) j * ne1 + row0 + r] = a;
+            }
+        }
+    }
+#else
+    GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, x_stride);
+    NO_DEVICE_CODE;
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+}
+
+// 2+ columns through the batched kernel, in chunks of 8 (a leftover single column goes to the
+// plain matvec). False keeps the per-column loop for shapes the kernel does not cover.
+template <ggml_type type>
+static bool launch_mul_mat_vec_q2_repacked_ncols(const uint8_t * w, const block_q8_1 * xq, float * y,
+        const int64_t ne0, const int64_t ne1, const int64_t ncols, const int64_t x_stride, cudaStream_t stream) {
+    const int64_t n64 = ne0 / 64;
+    if (ncols < 2 || n64 < 16) {
+        return false;
+    }
+    const bool lpr32 = n64 >= 32;
+
+    auto go = [&](auto l_c, auto n_c, const block_q8_1 * xp, float * yp) {
+        constexpr int L  = decltype(l_c)::value;
+        constexpr int NC = decltype(n_c)::value;
+        constexpr int RB = 4 * (64 / L) * 2; // rows per 256-thread block
+        const dim3 grid((ne1 + RB - 1) / RB, 1, 1);
+        mul_mat_vec_q2_repacked_ncols<type, L, NC><<<grid, 256, 0, stream>>>(
+            w, xp, yp, (uint32_t) ne0, (uint32_t) ne1, (uint32_t) x_stride);
+    };
+    auto chunk = [&](int64_t n, const block_q8_1 * xp, float * yp) {
+        auto nc = [&](auto n_c) {
+            if (lpr32) { go(std::integral_constant<int, 32>{}, n_c, xp, yp); }
+            else       { go(std::integral_constant<int, 16>{}, n_c, xp, yp); }
+        };
+        switch (n) {
+            case 2: nc(std::integral_constant<int, 2>{}); break;
+            case 3: nc(std::integral_constant<int, 3>{}); break;
+            case 4: nc(std::integral_constant<int, 4>{}); break;
+            case 5: nc(std::integral_constant<int, 5>{}); break;
+            case 6: nc(std::integral_constant<int, 6>{}); break;
+            case 7: nc(std::integral_constant<int, 7>{}); break;
+            default: nc(std::integral_constant<int, 8>{}); break;
+        }
+    };
+
+    const block_q8_1 * xp = xq;
+    float            * yp = y;
+    for (int64_t rem = ncols; rem > 0; ) {
+        const int64_t n = rem > 8 ? 8 : rem;
+        if (n == 1) {
+            launch_mul_mat_vec_q2_repacked<type>(w, xp, yp, ne0, ne1, stream);
+        } else {
+            chunk(n, xp, yp);
+        }
+        xp  += n * x_stride;
+        yp  += n * ne1;
+        rem -= n;
+    }
+    return true;
+}
+
 // Spread 4 bits (b0..b3) to bit 4 of bytes 0..3 - positions the Q5_K
 // high bit above the dp4a nibble lanes.
 static __device__ __forceinline__ uint32_t repack_spread4(const uint32_t h) {
@@ -5914,6 +6109,18 @@ static void ggml_cuda_mul_mat_repacked_slice(ggml_backend_cuda_context & ctx,
                 case 8: mul_mat_vec_q5k_repacked_ncols<8><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, xcs, ycs); break;
             }
             return;
+        }
+        // Q2_0/Q2_K: 2..8 columns through the batched kernel, one plane read per unit for all
+        // of them (the per-column loop below re-reads the planes and launches once per column).
+        if (ne11 >= 2 && (eff == GGML_TYPE_Q2_K || eff == GGML_TYPE_Q2_0)) {
+            static const bool no_q2_nc = getenv("GGML_CUDA_NO_Q2_NC") != nullptr;
+            const bool done = !no_q2_nc &&
+                (eff == GGML_TYPE_Q2_K
+                    ? launch_mul_mat_vec_q2_repacked_ncols<GGML_TYPE_Q2_K>(w, xq, dst_d, ne00, ne01, ne11, x_stride, stream)
+                    : launch_mul_mat_vec_q2_repacked_ncols<GGML_TYPE_Q2_0>(w, xq, dst_d, ne00, ne01, ne11, x_stride, stream));
+            if (done) {
+                return;
+            }
         }
         // LEVER 1: small-batch decode loops the tuned single-column dp4a
         // matvec per column instead of dropping to the prefill GEMM (which
