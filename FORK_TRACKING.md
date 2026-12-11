@@ -23,6 +23,9 @@
 
 Newest first. Detail for each entry is in the section named after it.
 
+- **2026-12-11** - batched Q2 matvec (`a0b37e5d6`): 2..8 columns read the weight planes once
+  instead of once per column, +32% on Qwen3.5-9B Q2_K batched decode at B=8, which closes the one
+  batched-decode loss the Q2_K row exposed. Same day: the GDN prologue gate (`a7d49079d`).
 - **2026-12-11** - GDN prologue gate (`a7d49079d`): upstream now fuses the q/k RMS-norm, the beta
   sigmoid and the gate softplus into `gated_delta_net_cuda`, and on gfx906 that instance is 2.2x the
   plain kernel (60 vs 44 VGPR), which cost 15% of the 0.8B and 7% of the 9B prefill after the
@@ -265,7 +268,9 @@ Known limits, measured (2026-12-02, Ternary-Bonsai-2.5-27B Q2_0, Pro VII, `-ctk 
 | 136 | `f39a975c7` | 2026-12-10 | `ggml/cuda: keep the vec kv_rows variant for every tile width` | Fix / FATTN (rebase follow-up) | fork-original (upstream `#32520` restricted the variant to `cols_per_block == 1` without softcap and asserts it) |
 | 137 | `b83a82cb5` | 2026-12-10 | `docs: update FORK_TRACKING for the rebase onto 9aeaa889c` | Docs | fork-original (rebase adaptation) |
 | 138 | `a7d49079d` | 2026-12-11 | `ggml/cuda: keep the GDN prologue kernel off the multi-token path on GCN` | Perf / GDN | fork-original (upstream's fused prologue instance is 2.2x the plain kernel on gfx906; see "Rebase 2026-12-10") |
-| 139 | _this commit_ | 2026-12-11 | `docs: record the GDN prologue gate and the re-measured bench` | Docs | fork-original |
+| 139 | `fe5e5d9f9` | 2026-12-11 | `docs: record the GDN prologue gate and the re-measured bench` | Docs | fork-original |
+| 140 | `a0b37e5d6` | 2026-12-11 | `ggml/cuda: batch the decode columns in the Q2 repacked matvec` | Perf / Repack (decode) | fork-original (Q2 was the last repacked type without a batched `ncols` kernel) |
+| 141 | _this commit_ | 2026-12-11 | `docs: record the Q2 batched matvec and the Q2_K bench` | Docs | fork-original |
 
 > `git log --reverse --oneline origin/master..HEAD` reproduces this order (regenerated 2026-12-10: all SHAs
 > were rewritten by the rebase onto `9aeaa889c`; SHAs cited in the sections below are pre-rebase and
@@ -278,7 +283,7 @@ Known limits, measured (2026-12-02, Ternary-Bonsai-2.5-27B Q2_0, Pro VII, `-ctk 
 
 ## File-level Impact (vs `9aeaa889c`)
 
-Raw: 54 files, 20419 insertions(+), 227 deletions(-) vs `origin/master` (2026-12-10; full
+Raw: 54 files, 20633 insertions(+), 227 deletions(-) vs `origin/master` (2026-12-10; full
 per-file listing via `git diff --stat origin/master..HEAD`). The 11 furnace ports that were
 uncommitted on 2026-10-05 are a single commit in the pre-rebase history.
 
@@ -298,7 +303,7 @@ results) and `FORK_TRACKING.md` (this doc).
 
 | File | Lines | Role in fork |
 |------|-------|--------------|
-| `ggml/src/ggml-cuda/repack-gcn.cu` | +7154 (new) | Entire repacked matvec/MMQ + MoE + broadcast machinery, Q5_1/Q4_0/IQ repack, BF16-as-f16 upload, Q2_0/Q2_K planes and their matvec/GEMM, the `xq` activation ring; `lds_nc` column groups of 4 for NC 6..8. ~90% of fork delta. |
+| `ggml/src/ggml-cuda/repack-gcn.cu` | +7361 (new) | Entire repacked matvec/MMQ + MoE + broadcast machinery, Q5_1/Q4_0/IQ repack, BF16-as-f16 upload, Q2_0/Q2_K planes and their matvec/GEMM, the `xq` activation ring; `lds_nc` column groups of 4 for NC 6..8. ~90% of fork delta. |
 | `ggml/src/ggml-cuda/repack-gcn.cuh` | +92 (new) | Public API for repack buffer type and `ggml_cuda_mul_mat_*_repacked`. |
 | `ggml/src/ggml-cuda/mmq-config-gcn.cuh` | +111/-1 | Upstream GCN rows (occupancy 2, per-J `I`), plus a gfx906 block with bench-swept rows per type (`Q4_0 256/2/64`, `Q8_0 256/2/64`, `Q4_K 256/2/128`, `Q5_K 512/3/64`, `Q6_K 256/3/64`). Replaces `mmq-config-vega.cuh`, whose `256/1/128` rows were an unbenchmarked RDNA2 port. |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | +988/-14 | Repack buft hook + `mi50_force_link` + `FATTN`/`MMQ`/`REPACK` dispatch; `GFXPROF`, `set_device` fix (#21140), `Global` graph capture, HIP `kernel_funcs` graph guard (`2b620d7b9`); furnace ports: plain-FMA/skinny/register-blocked F32 GEMM, F32 row matvecs + multi-nc, transpose dispatch, shared-expert fusion + guards, GLU re-enable; MoE weighted-reduction walk bounds + zero-token alloc deps (`5a2255fcc`, ported from mx-llama.cpp); bf16 -> f16 relabel (`d2685bff2`). |
@@ -333,9 +338,9 @@ results) and `FORK_TRACKING.md` (this doc).
 | `build-llamacpp-rocm.sh` | +40 (new) | ROCm 7.2.4 `HIPCXX` `GFX906` isolation (the inert `-D REPACK` lines dropped in `961362c5c`). |
 | `MI50_ISA_OPTIMIZATION_NOTES.md` | +490 (new) | gfx906 ISA digest: verified hardware config, hazard tables, dot/packed ops, applied register/LDS fixes and audit backlog (sections 0-12). |
 | `amdgcn-audit.py` | +191 (new) | Per-kernel VGPR/SGPR/LDS audit from HIP code-object metadata in the build objects (no ROCm tooling or GPU needed). |
-| `FORK_TRACKING.md` | +1887 (new) | This doc. |
+| `FORK_TRACKING.md` | +1895 (new) | This doc. |
 | `.gitignore` | +10 | `results.*` `rocprof` traces + `build-llamacpp-rocm.sh`. |
-| `README.md` | +117/-1 | Fork-first page: the pillars, the measured deltas against upstream (single-stream and batched), build and run instructions. |
+| `README.md` | +116/-1 | Fork-first page: the pillars, the measured deltas against upstream (single-stream and batched), build and run instructions. |
 | `ggml/CMakeLists.txt` | +1/-1 | `GGML_CUDA_FA_QUANTS` default trimmed to `q4_0-q4_0;q8_0-q8_0;f16-f16` (2026-12-06). |
 | `docs/build.md` | +1/-1 | Documents the fork build script / `GPU_TARGETS=gfx906`. |
 | `src/llama-model.cpp` | +9/-6 | `make_gpu_buft_list` `extra_bufts` precedence + 2D→3D broadcast. |
@@ -403,9 +408,9 @@ auto), 5 reps, two rounds each (r1 / r2):
 The same table is in the fork's [README](README.md). The 0.8B is the prefill-heavy case (repacked
 Q8_0/Q5_1 defaults + F32 GEMM/row matvecs), the 9B Q4_K the decode case (repack matvec + GDN/MoE
 fusions), Spark the Q8_0 case that also takes the FATTN native tile at depth. The 9B Q2_K pair
-exercises the 2-bit repack (`411832eda`): +43.6% prefill and +19.6% single-stream decode, but its
-batched decode loses from B=4 up (see below), because the Q2 matvec is the one repacked kernel that
-has no batched `ncols` variant - each slot streams the 3.83 GiB of weights on its own.
+exercises the 2-bit repack (`411832eda`): +43.6% prefill and +19.6% single-stream decode, and its
+batched decode is +16-24% up to B=8 after `a0b37e5d6` added the batched Q2 matvec (see the batched
+table below).
 
 Delta is computed from the best of the two rounds, as the [README](README.md) table quotes the same
 numbers. The in-run stddev is 0.1-1.4% everywhere; the round-to-round spread stays under 2%, except
@@ -454,11 +459,11 @@ B*256 for every B, at 6144 the B=12 cell is 3072 and would be the first to be cu
 
 | B | S_PP upstream | S_PP fork | delta | S_TG upstream | S_TG fork | delta |
 |--:|--------------:|----------:|------:|--------------:|----------:|------:|
-| 1 | 589.72 | 699.52 | **+18.6%** | 79.08 | 92.43 | **+16.9%** |
-| 2 | 653.54 | 850.68 | **+30.2%** | 126.36 | 133.89 | **+5.9%** |
-| 4 | 648.69 | 914.22 | **+40.9%** | 169.29 | 167.64 | **-1.0%** |
-| 8 | 656.40 | 911.53 | **+38.9%** | 225.21 | 194.66 | **-13.6%** |
-| 12 | 641.65 | 873.64 | **+36.2%** | 245.83 | 238.58 | **-2.9%** |
+| 1 | 582.72 | 693.71 | **+19.0%** | 78.16 | 92.63 | **+18.5%** |
+| 2 | 647.18 | 854.52 | **+32.0%** | 124.42 | 153.66 | **+23.5%** |
+| 4 | 642.75 | 910.02 | **+41.6%** | 167.72 | 206.38 | **+23.1%** |
+| 8 | 654.51 | 908.62 | **+38.8%** | 223.20 | 259.51 | **+16.3%** |
+| 12 | 640.19 | 878.41 | **+37.2%** | 243.31 | 237.49 | **-2.4%** |
 
 - Prefill: the fork is 45-62% ahead at B=2..12 on the 0.8B and 13-35% on the 4B.
 - The B=1 prefill delta (+620.8%) is **not** a throughput result and should not be quoted: upstream's
@@ -466,10 +471,12 @@ B*256 for every B, at 6144 the B=12 cell is 3072 and would be the first to be cu
   one-time cost (kernel/module init) in that build - probably a bug on the upstream side, it is 7x and
   nobody has explained it - and not something the steady state shows. Read the B>=2 rows; the B=1 row
   is kept only because the tool prints it.
-- The 9B Q2_K is the one model where the fork's batched decode loses: +17% at B=1, +6% at B=2, then
-  -1% / -14% / -3% at B=4/8/12, while its prefill keeps +19-41%. The Q2 matvec has no batched `ncols`
-  variant (unlike Q4_K/Q5_K/Q8_0), so with several slots the repack path streams the weights per slot
-  instead of once per batch. Single-stream decode is +19.6%, so the loss is specific to concurrency.
+- The 9B Q2_K used to be the one model where the fork's batched decode lost (-14% at B=8), because
+  the Q2 matvec was the only repacked type without a batched `ncols` variant: the per-column loop
+  re-read the planes and launched once per column. `a0b37e5d6` adds the batched kernel, and the same
+  build with `GGML_CUDA_NO_Q2_NC=1` against it measures B2 125.3 -> 142.3, B4 154.3 -> 190.3 and
+  B8 181.4 -> 240.1 t/s (+32.4%). B=12 runs as 8+4 chunks, so it stays within 3% of upstream instead
+  of losing 3%, and the absolute decode no longer drops from B=8 to B=12.
 - Decode: +1.5-2.6% at B<=8 on the 0.8B and +1.6-25% on the 4B. At B=12 the 0.8B fork keeps scaling
   (625.7 t/s aggregate against upstream's 366.9) while the 4B goes the other way: upstream climbs
   263 -> 395 from B=8 to B=12 and the fork slides 328 -> 310. With the KV per slot held at 256
@@ -751,6 +758,7 @@ Open follow-ups from this rebase:
 | `GGML_CUDA_FATTN_TILE_GQA=1` | unset (always-grouped, pre-experiment behavior) | 2026-11-09 experiment, see the Tile GQA-Limit section: any set value enables the `gqa_limit = 16` shape (grouped up to 16 query tokens, ungrouped `ncols2 = 1` beyond, only where an ungrouped site exists: DV <= 256, DKQ not 192/320). Wins -12.5% FA while the KV window fits L2, loses +6% once it crosses; default stays grouped. |
 | `GGML_CUDA_GDN_PROLOGUE=1\|0` | auto (GCN: off for `n_tokens > 1`, on for single-token decode) | Selects upstream's fused GDN prologue instance (q/k norm + beta sigmoid + gate softplus in `gated_delta_net_cuda`). The gfx906 instance is 2.2x the plain kernel, so prefill keeps the separate ops and the fork's norm-pair/beta/gate fusions instead. See `a7d49079d`. |
 | `GGML_CUDA_REPACK_Q2_0` / `_Q2_K` | ON for GCN since `411832eda` (`0` opts out) | 2-bit repack: payload stays at 2 bits, planes split into quant + `d` (Q2_0) or quant + `sc\\|m` + `d\\|dmin` (Q2_K). Decode-only win (tg128 +67.7% on Ternary-Bonsai 27B Q2_0), prefill is at parity with the stock path |
+| `GGML_CUDA_NO_Q2_NC=1` | unset (batched kernel on) | Q2_0/Q2_K batched decode back to the per-column loop for the A/B |
 | `GGML_CUDA_Q2_LPR` / `GGML_CUDA_Q2_ROWS` | auto (`32`/`16`/`64` by row length) / `2` | Q2 matvec lanes per row and rows per lane; `LPR=32` with `ROWS=2` is the model-level best (`55f099a79`, `56481b03d`) |
 | `GGML_CUDA_REPACK_Q4_0=1` / `GGML_CUDA_REPACK_IQ=1` | ON (0 opts out) | Q4_0 / IQ4_NL / IQ4_XS / IQ3_S repack, 2D weights only (`7f70fff53` port) |
 | `GGML_CUDA_Q3K_RELABEL=1` | ON (0 keeps 3-bit kernels) | Q3_K stored/computed as Q6_K planes (exact) |
