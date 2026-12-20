@@ -271,6 +271,15 @@ void ggml_cuda_mul_mat_q(
                     (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K)) {
                 ncols_opt = ncols_opt <= 8 ? 16 : 32;
             }
+            // GCN (DP4A): the dot products of a partial tile's padding columns are skipped, so from 4 tokens per expert
+            // on, tiles of 1.5x the mean (at least 32) leave fewer experts with a second, mostly empty tile (below 4 the
+            // wider tile is slower). Multiples of 16: the J = 40 tiles measured 6x slower than J = 32 on gfx906.
+            // Env GGML_CUDA_NO_MMQ_MOE_WIDE=1: the mean as upstream.
+            static const bool moe_wide_off = getenv("GGML_CUDA_NO_MMQ_MOE_WIDE") != nullptr;
+            if (!moe_wide_off && GGML_CUDA_CC_IS_GCN(cc) && (src0->type == GGML_TYPE_NVFP4 || src0->type == GGML_TYPE_Q8_0) &&
+                    ncols_opt >= 4) {
+                ncols_opt = GGML_PAD(std::max<int64_t>((3*ncols_opt + 1)/2, 32), 16);
+            }
         }
 
         J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
