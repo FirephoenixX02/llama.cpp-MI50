@@ -779,6 +779,7 @@ static bool ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
         // same 366 GEMM dispatches). The custom path is opt-in for ROCm versions without
         // gfx906 kernels.
         static const bool gcn_f32_gemm = getenv("GGML_CUDA_GCN_F32_GEMM") != nullptr;
+        const int cc = ggml_cuda_info().devices[ctx.device].cc;
         if (GGML_CUDA_CC_IS_GCN(cc) && gcn_f32_gemm) {
             if (ne01 <= GCN_F32_SKINNY_MAX_M) {
                 gcn_f32_gemm_skinny_launch(

@@ -1,4 +1,5 @@
 #include "repack-gcn.cuh"
+#include "common-reduce.cuh"
 #include "convert.cuh"
 #include "quantize.cuh"
 
@@ -6649,7 +6650,7 @@ void ggml_cuda_mul_mat_id_repacked(ggml_backend_cuda_context & ctx,
     auto route = [&](int32_t * s1, int32_t * d, int32_t * b, int32_t * to, int32_t * te) {
         ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, s1, d, p_tile_spec,
             ne02, n_tokens, n_expert_used, src1->ne[1], 16 * TN_ID, si1, sis1, /*write_inverse =*/ false,
-            /*dst =*/ nullptr, /*nrows =*/ 0, /*stride_channel_dst =*/ 0, /*stride_col_dst =*/ 0, stream);
+            /*dst =*/ nullptr, /*nrows =*/ 0, /*stride_channel_dst =*/ 0, /*stride_col_dst =*/ 0, dst->type, stream);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaMemsetAsync(b, 0, (ne02 + 1) * sizeof(int32_t), stream));
         const int hist_blocks = (int) std::min<int64_t>((n_assign + 255) / 256, 1024);

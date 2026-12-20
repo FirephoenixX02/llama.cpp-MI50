@@ -1,6 +1,6 @@
 #pragma once
 
-#include "common.cuh"
+#include "common-context.cuh"
 
 // GCN (gfx906) weight-repacking buffer type.
 //
