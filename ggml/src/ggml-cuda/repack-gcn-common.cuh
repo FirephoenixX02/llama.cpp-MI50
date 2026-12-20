@@ -1,0 +1,288 @@
+#pragma once
+
+#include "repack-gcn.cuh"
+#include "common-reduce.cuh"
+#include "convert.cuh"
+#include "quantize.cuh"
+
+#include "ggml-backend-impl.h"
+#include "mmid.cuh"
+#include "unary.cuh"
+#include "vecdotq.cuh"
+#include "ggml-quants.h"
+#include <algorithm>
+#include <mutex>
+#include <vector>
+#include <cctype>
+#include <cmath>
+
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+// ---------------------------------------------------------------------
+// layout helpers
+// ---------------------------------------------------------------------
+// ---------------------------------------------------------------------
+// layout helpers
+// ---------------------------------------------------------------------
+
+// Sub-blocks (32 weights) per repacked row, padded by one when the
+// natural count is a power of two (a power-of-two row stride aliases
+// every row onto the same HBM channel: ~3x matvec penalty). Shared by
+// all repacked types.
+static __host__ __device__ inline int64_t repack_q4k_nsp(const int64_t ne0) {
+    const int64_t n_sub = ne0 / 32;
+    return (n_sub & (n_sub - 1)) == 0 ? n_sub + 1 : n_sub;
+}
+
+// Q2 payload: one 16-weight chunk is a single u32 whose byte j, 2-bit field k holds
+// weight 4k+j, so (w >> 2k) & 0x03030303 is the dp4a operand for the four weights that
+// q8_1 word k covers. Keeping the payload at 2 bits (instead of spreading it to a byte
+// or a nibble per weight) is the whole point: 84 B per 256 weights, same as the file.
+//
+// Row stride of the quant plane (ne0/4 bytes, 16 B per 64-weight unit) is padded by 16 B
+// when it is a power of two, for the same alias reason as repack_q4k_nsp.
+static __host__ __device__ inline int64_t repack_q2_pad(const int64_t ne0) {
+    const int64_t qrow = ne0 / 4;
+    return (qrow & (qrow - 1)) == 0 ? 16 : 0;
+}
+
+// Bytes per row of the Q2 quant plane (4 B per 16-weight chunk).
+static __host__ __device__ inline int64_t repack_q2_qrow(const int64_t ne0) {
+    return ne0 / 4 + repack_q2_pad(ne0);
+}
+
+// Q2_0: quant plane, then fp16 d per 64 weights.
+// Q2_K: quant plane, then sc|m u8 per 16 weights, then fp16 d|dmin per 256 weights.
+static size_t repack_q2_nbytes(const ggml_type type, const int64_t ne0, const int64_t ne1) {
+    const size_t q = (size_t) ne1 * repack_q2_qrow(ne0);
+    if (type == GGML_TYPE_Q2_K) {
+        return q + (size_t) ne1 * (ne0 / 16) + (size_t) ne1 * (ne0 / 256) * 4;
+    }
+    return q + (size_t) ne1 * (ne0 / 64) * 2;
+}
+
+// Plane bytes per type:
+//   Q3_K: 8 lo2 + 4 hi1 + 2 signed-scale-pair per sub-block, 2 (d) per superblock
+//   Q4_K: 16 nib + 2 sc|m per sub-block, 4 (d|dmin fp16) per superblock
+//   Q5_K: 16 nib + 4 qh + 2 sc|m per sub-block, 4 per superblock
+//   Q6_K: 16 nib + 8 h2 + 2 signed-scale-pair per sub-block, 2 (d) per superblock
+//   Q8_0: 32 qs + 2 (d fp16) per sub-block
+//   Q5_1: 16 nib + 4 qh + 4 (d, m fp16) per sub-block
+//   Q4_0: 16 nib + 2 (d fp16) per sub-block (crossport R11; the IQ4 family shares this layout)
+// Q3_K is stored and computed as Q6_K planes (crossport R12, exact: q6 = q3 + 28 with the same
+// signed per-16 scales), so it runs the Q6_K kernels; its own 3-bit kernels stay behind
+// GGML_CUDA_Q3K_RELABEL=0. Every dispatch switch and the size table go through this.
+// Ported from furnace gfx906-perf 7f70fff53 (sixvolts + Claude Fable 5.1).
+static inline ggml_type repack_eff_type(const ggml_type type) {
+    static const bool relabel = [] {
+        const char * e = getenv("GGML_CUDA_Q3K_RELABEL");
+        return e == nullptr || e[0] != '0';
+    }();
+    return (type == GGML_TYPE_Q3_K && relabel) ? GGML_TYPE_Q6_K : type;
+}
+
+static inline size_t repack_gcn_nbytes(const ggml_type type_in, const int64_t ne0, const int64_t ne1) {
+    const ggml_type type    = repack_eff_type(type_in);
+    const int64_t nsp      = repack_q4k_nsp(ne0);
+    const int64_t n_blocks = ne0 / 256;
+    switch (type) {
+        case GGML_TYPE_Q3_K: return (size_t) ne1 * (nsp * 14 + n_blocks * 2);
+        case GGML_TYPE_Q4_K: return (size_t) ne1 * (nsp * 18 + n_blocks * 4);
+        case GGML_TYPE_Q5_K: return (size_t) ne1 * (nsp * 22 + n_blocks * 4);
+        case GGML_TYPE_Q6_K: return (size_t) ne1 * (nsp * 26 + n_blocks * 2);
+        case GGML_TYPE_Q8_0: return (size_t) ne1 * nsp * 34;
+        case GGML_TYPE_Q5_1: return (size_t) ne1 * nsp * 24;
+        case GGML_TYPE_Q4_0:
+        case GGML_TYPE_IQ4_NL:
+        case GGML_TYPE_IQ4_XS:
+        case GGML_TYPE_IQ3_S:  return (size_t) ne1 * nsp * 18;
+        case GGML_TYPE_Q2_K:
+        case GGML_TYPE_Q2_0:   return repack_q2_nbytes(type, ne0, ne1);
+        case GGML_TYPE_BF16:   return (size_t) ne1 * ne0 * sizeof(ggml_fp16_t); // stored as f16, canonical row-major
+        default:             GGML_ABORT("unsupported repack type");
+    }
+}
+
+// GGML_CUDA_REPACK and the per-type GGML_CUDA_REPACK_<type> switches: unset -> `def`;
+// a value starting with '0', or "off" / "false" / "no" (any case) -> off; any other value -> on.
+static bool repack_env_enabled(const char * name, bool def) {
+    const char * e = getenv(name);
+    if (e == nullptr) {
+        return def;
+    }
+    if (e[0] == '0') {
+        return false;
+    }
+    for (const char * off : { "off", "false", "no" }) {
+        size_t i = 0;
+        while (off[i] != '\0' && tolower((unsigned char) e[i]) == off[i]) {
+            i++;
+        }
+        if (off[i] == '\0' && e[i] == '\0') {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------
+// shared device helpers
+// ---------------------------------------------------------------------
+static inline bool q4k_fence() {
+    static const bool f = getenv("GGML_CUDA_NO_Q4K_FENCE") == nullptr;
+    return f;
+}
+
+// Repacked Q4_K matvec. Block = 256 threads = 4 wave64s; each wave
+// computes ROWS=2 output rows; lane l streams sub-block l, l+64, ... —
+// consecutive lanes read consecutive 16-byte chunks, a fully-coalesced
+// sweep of the nibble plane.
+//
+//   dot = sum_sub [ (d*sc) * dx * <nibbles . q8> - (dmin*m) * sx ]
+//
+// with (dx, sx) = block_q8_1.ds — sx is dx * sum(q8), which is exactly
+// the dequantized sub-block sum the min-term needs (same contract as
+// vec_dot_q4_K_q8_1).
+// GGML_CUDA_NO_KQ_HOIST=1: dense Q4_K/Q5_K/Q6_K matvecs and the dense Q4_K GLU run the pre-R10a
+// guarded per-row loop (A/B switch for the clamp + hoisted-load change).
+// Ported from furnace gfx906-perf ae7fdb2d7 (sixvolts + Claude Fable 5.1).
+static inline bool kq_hoist() {
+    static const bool h = getenv("GGML_CUDA_NO_KQ_HOIST") == nullptr;
+    return h;
+}
+
+// Spread 4 bits (b0..b3) to bit 4 of bytes 0..3 - positions the Q5_K
+// high bit above the dp4a nibble lanes.
+static __device__ __forceinline__ uint32_t repack_spread4(const uint32_t h) {
+    return ((h & 1u) << 4) | ((h & 2u) << 11) | ((h & 4u) << 18) | ((h & 8u) << 25);
+}
+
+// Spread four 2-bit fields (weight b at bits 2b..2b+1) to bits 4..5 of
+// bytes 0..3 — the Q6_K quant's high pair.
+static __device__ __forceinline__ uint32_t repack_spread2(const uint32_t h) {
+    return ((h & 0x03u) << 4) | ((h & 0x0Cu) << 10)
+         | ((h & 0x30u) << 16) | ((h & 0xC0u) << 22);
+}
+
+// Bytewise v - 32 on four 6-bit values with no borrow between bytes: setting bit 7
+// first keeps every byte >= 128 > 32; clearing it after leaves (v - 32) mod 256, the
+// two's-complement int8 that dp4a expects (from reinstinct's Q6_K tile).
+// Ported from furnace gfx906-perf 15d76b19d (sixvolts + Claude Opus 5.5).
+static __device__ __forceinline__ uint32_t repack_sub32(const uint32_t v) {
+    return ((v | 0x80808080u) - 0x20202020u) ^ 0x80808080u;
+}
+
+// Q3_K reconstruction: four 2-bit fields to bits 0..1 of bytes 0..3 (the
+// low pair) and four 1-bit fields to bit 2 of bytes 0..3 (the high bit).
+static __device__ __forceinline__ uint32_t repack_spread2_lo(const uint32_t h) {
+    return (h & 0x03u) | ((h & 0x0Cu) << 6)
+         | ((h & 0x30u) << 12) | ((h & 0xC0u) << 18);
+}
+static __device__ __forceinline__ uint32_t repack_spread1_hi(const uint32_t h) {
+    return ((h & 1u) << 2) | ((h & 2u) << 9) | ((h & 4u) << 16) | ((h & 8u) << 23);
+}
+
+// Q5_K repacked matvec — Q4_K's shape plus the qh plane OR-ed onto the
+// --- nibble + fp16 scale plane formats (Q4_0 now; IQ4_NL / IQ4_XS / IQ3_S relabel onto the same
+// planes with a 16-entry codebook instead of q - 8, crossport R11/R12) ------------------------------
+// Ported from furnace gfx906-perf 7f70fff53 (sixvolts + Claude Fable 5.1).
+enum { REPACK_NIB_Q4_0 = 0, REPACK_NIB_IQ4NL = 1, REPACK_NIB_IQ3S = 2 };
+
+// bytewise v - 8 on four nibbles without inter-byte borrow: the signed int8 Q4_0 weight dp4a wants
+static __device__ __forceinline__ uint32_t repack_sub8(const uint32_t v) {
+    return ((v | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
+}
+
+// IQ3_S values are the odd numbers -15..15: nibble n <-> 2n - 15
+static const __device__ int8_t repack_kvalues_iq3s[16] = { -15, -13, -11, -9, -7, -5, -3, -1, 1, 3, 5, 7, 9, 11, 13, 15 };
+
+// one nibble word (weights 4j..4j+3 low, 16+4j..16+4j+3 high) to two signed int8 dp4a words
+template <int MODE>
+static __device__ __forceinline__ void repack_nib_decode(const uint32_t q, int & lo, int & hi) {
+    if constexpr (MODE == REPACK_NIB_Q4_0) {
+        lo = (int) repack_sub8( q       & 0x0F0F0F0Fu);
+        hi = (int) repack_sub8((q >> 4) & 0x0F0F0F0Fu);
+    } else {
+        const int2 v = get_int_from_table_16((int) q, MODE == REPACK_NIB_IQ4NL ? kvalues_iq4nl : repack_kvalues_iq3s);
+        lo = v.x;
+        hi = v.y;
+    }
+}
+
+// Decode matvec on the nibble + scale planes, ROWS=2 per wave (reinstinct's matvec_q4_0_repacked).
+// Q4_0 folds the constant -8 into the integer domain against the quantized activation sum
+// (xqsum = sum dp4a(1, xq)), one hoisted per sub-block; dw*dx*(idot - 8*xqsum) is then the exact
+// integer dot the sub8 form computes, so this, the nc kernel and the MMQ tile agree exactly. The
+// codebook modes decode the nibbles (two perm lookups per word) and dot directly.
+template <int NTMAX>
+static __device__ __forceinline__ bool moe_dedup_route(
+        const int32_t * __restrict__ ids, const int n_used, const int n_tok, int & e, int (&sl)[NTMAX]) {
+    const int lane = threadIdx.x % 64;
+    const int a    = blockIdx.y;
+    const int tok  = a / n_used;
+    const int idv  = lane < n_used*n_tok ? ids[lane] : -1;
+    e = __builtin_amdgcn_readlane(idv, a);
+    const uint64_t m = __ballot(idv == e);
+    if (m & ((uint64_t{1} << (tok*n_used)) - 1)) {
+        return false; // an earlier token owns e
+    }
+#pragma unroll
+    for (int t = 0; t < NTMAX; ++t) {
+        const uint64_t mt = t < n_tok ? (m >> (t*n_used)) & ((uint64_t{1} << n_used) - 1) : 0;
+        sl[t] = (t >= tok && mt) ? __builtin_ctzll(mt) : -1;
+    }
+    return true;
+}
+
+static inline bool moe_dedup_enabled() {
+    static const bool disabled = getenv("GGML_CUDA_NO_MOE_DEDUP") != nullptr;
+    return !disabled;
+}
+
+struct q8_multi_args {
+    const uint8_t * w[3];
+    float *         y[3];
+    uint32_t        ne1[3];
+    uint32_t        start[3];
+};
+
+// internal host helpers shared between translation units
+const block_q8_1 * repack_quantize_x(ggml_backend_cuda_context & ctx, const ggml_tensor * src1,
+        int64_t ne10_padded, ggml_cuda_pool_alloc<char> & fallback, cudaStream_t stream);
+void repack_gcn_expand_x_slots(const block_q8_1 * xq, block_q8_1 * xe,
+        int x_stride, int n_used, int n_assign, cudaStream_t stream);
+
+// kernel launch wrappers implemented in the per-family translation units
+void repack_gcn_launch_col(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, cudaStream_t stream);
+bool repack_gcn_launch_kq_ncols(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, int64_t ne11, int64_t x_stride, cudaStream_t stream);
+bool repack_gcn_launch_q2_ncols(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, int64_t ne11, int64_t x_stride, cudaStream_t stream);
+void repack_gcn_launch_q2_col(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, cudaStream_t stream);
+void repack_gcn_launch_kq_nc(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, int64_t ne11, int64_t x_stride, cudaStream_t stream);
+void repack_gcn_launch_mmq_dense(int tn, ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, int64_t ne11, int64_t x_stride, cudaStream_t stream);
+void repack_gcn_launch_mmq_id(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        uint32_t ne00, uint32_t ne01, uint32_t x_stride,
+        const int32_t * ids_src1, const int32_t * ids_dst, const int32_t * expert_bounds,
+        const int32_t * tile_off, const int32_t * tile_expert,
+        uint32_t n_expert, size_t expert_stride, uint32_t dst_s1, int64_t max_tiles, cudaStream_t stream);
+void repack_gcn_launch_id_cols(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, int64_t ne02, int64_t n_assign,
+        const int32_t * ids_d, size_t expert_stride, uint32_t xs_eff, uint32_t dst_s1, cudaStream_t stream);
+
+// Q8_0 paths
+void repack_gcn_q8_col(const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        uint32_t ne00, uint32_t ne01, cudaStream_t stream);
+bool repack_gcn_q8_dense_slice(const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        int64_t ne00, int64_t ne01, int64_t ne11, int64_t x_stride, cudaStream_t stream);
+void repack_gcn_q8_id_col(const uint8_t * w, const block_q8_1 * xq, float * dst_d,
+        uint32_t ne00, uint32_t ne01, uint32_t ne02, uint32_t n_assign,
+        const int32_t * ids_d, size_t expert_stride, uint32_t xs_eff, uint32_t dst_s1, cudaStream_t stream);
