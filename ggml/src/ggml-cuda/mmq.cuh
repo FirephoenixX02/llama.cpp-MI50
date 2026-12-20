@@ -479,6 +479,16 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_back(
 
 // ---------------------------------------------------------------------------------------------
 
+template <ggml_type type, int J, bool fallback, ggml_cuda_mmq_vec_dot_t vec_dot>
+static __device__ __forceinline__ void ggml_cuda_mmq_vec_dot_jsup(
+        const int * __restrict__ x, const int * __restrict__ y, float * __restrict__ sum, const int k00, const int j_sup) {
+    if constexpr (vec_dot == ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_dp4a<type, J, fallback>) {
+        ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_dp4a_jsup<type, J, fallback>(x, y, sum, k00, j_sup);
+    } else {
+        ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a_jsup<type, J, fallback>(x, y, sum, k00, j_sup);
+    }
+}
+
 // has_fusion: x and x_gate are the up and gate weights.
 // dst is a tensor of type type_dst, offset_dst is the offset of the tile in its values.
 template <ggml_type type, int J, bool fallback, bool fixup, ggml_prec prec_src1, bool has_fusion>
@@ -519,6 +529,13 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     constexpr int sz = sizeof(block_q8_1_mmq) / sizeof(int);
 
+    // Q8_0 and NVFP4 at J <= 64 (the DP4A MoE tiles): the dot products of the columns past tile_y_j_sup (padding of a
+    // partial tile, never written back) are skipped; with fixup the partial sums of all J columns are written, so all
+    // are computed. Other types and J keep the plain call: the bound spills their wave64 tiles.
+    constexpr bool use_jsup = J <= 64 && (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_NVFP4) &&
+        (vec_dot == ggml_cuda_mmq_vec_dot_q8_0_q8_1_dp4a<type, J, fallback> ||
+         vec_dot == ggml_cuda_mmq_vec_dot_q8_0_16_q8_1_dp4a<type, J, fallback>);
+
     for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
         load_tiles(x, x_gate, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
         {
@@ -533,7 +550,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
 
-        vec_dot(tile_x, tile_y, sum, 0);
+        if constexpr (use_jsup) {
+            ggml_cuda_mmq_vec_dot_jsup<type, J, fallback, vec_dot>(tile_x, tile_y, sum, 0, fixup ? J : tile_y_j_sup);
+        } else {
+            vec_dot(tile_x, tile_y, sum, 0);
+        }
 
         __syncthreads();
 
@@ -549,7 +570,11 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
         __syncthreads();
 
-        vec_dot(tile_x, tile_y, sum, MMQ_TILE_NE_K);
+        if constexpr (use_jsup) {
+            ggml_cuda_mmq_vec_dot_jsup<type, J, fallback, vec_dot>(tile_x, tile_y, sum, MMQ_TILE_NE_K, fixup ? J : tile_y_j_sup);
+        } else {
+            vec_dot(tile_x, tile_y, sum, MMQ_TILE_NE_K);
+        }
 
         __syncthreads();
     }
