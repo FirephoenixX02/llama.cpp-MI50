@@ -103,6 +103,17 @@ static __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
     return s * 0x01010101;
 }
 
+// Sign expansion adapted from mi50-lab strata-0.2.32-mi50.patch (iqdot_hip.cuh), after Strata 0.2.32.
+// Put bit i of a 4-bit sign mask into byte i as 0x01, then negate nonzero grid bytes with (g ^ 0xff) + 1.
+// The grid bytes are never zero, so the byte-wise add does not carry into the next byte.
+static __device__ __forceinline__ uint32_t ggml_cuda_iq_sign_bytes(const uint32_t s4) {
+    return ((s4 & 0xFu) * 0x00204081u) & 0x01010101u;
+}
+
+static __device__ __forceinline__ int ggml_cuda_iq_negate(const uint32_t grid, const uint32_t t) {
+    return (int) ((grid ^ (t * 0xFFu)) + t);
+}
+
 static __device__ __forceinline__ int ggml_cuda_tq1_0_pack_digits4(const int dlo, const int dhi) {
 #if defined(GGML_USE_HIP)
     return ggml_hip_perm(dhi, dlo, 0x07030501);

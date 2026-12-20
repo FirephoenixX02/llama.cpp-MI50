@@ -526,10 +526,8 @@ static __device__ __forceinline__ void mmq_few_vec_dot_iq3_s(const char * const 
             const int grid_hi = iq3s_grid[bx->qs[8*s + k_hi] | (((qh >> k_hi) & 1) << 8)];
             const int sign_lo = (bx->signs[4*s + k_lo/2] >> (4*(k_lo % 2))) & 0x0F;
             const int sign_hi = (bx->signs[4*s + k_hi/2] >> (4*(k_hi % 2))) & 0x0F;
-            const int mask_lo = __vcmpne4(((sign_lo & 0x03) << 7) | ((sign_lo & 0x0C) << 21), 0x00000000);
-            const int mask_hi = __vcmpne4(((sign_hi & 0x03) << 7) | ((sign_hi & 0x0C) << 21), 0x00000000);
-            lo[r] = __vsub4(grid_lo ^ mask_lo, mask_lo);
-            hi[r] = __vsub4(grid_hi ^ mask_hi, mask_hi);
+            lo[r] = ggml_cuda_iq_negate(grid_lo, ggml_cuda_iq_sign_bytes(sign_lo));
+            hi[r] = ggml_cuda_iq_negate(grid_hi, ggml_cuda_iq_sign_bytes(sign_hi));
             ls[r] = 1 + 2*((bx->scales[s/2] >> (4*(s % 2))) & 0x0F);
         }
         mmq_few_mma_add<GGML_TYPE_IQ3_S>(lo, hi, ls, yf, s, sum_d);
