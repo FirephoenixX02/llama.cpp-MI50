@@ -28,8 +28,8 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_nib_repacked_glu(
         }
 #pragma unroll
         for (int w2 = 0; w2 < 2; w2++) {
-            const uint4    * nib = reinterpret_cast<const uint4 *>(wb[w2]);
-            const uint16_t * dp  = reinterpret_cast<const uint16_t *>(wb[w2] + (size_t) ne1 * nsp * 16);
+            const uint4   * nib = reinterpret_cast<const uint4 *>(wb[w2]);
+            const uint8_t * dp  = wb[w2] + (size_t) ne1 * nsp * 16;
 #pragma unroll
             for (int r = 0; r < ROWS; r++) {
                 const int row = row0 + r;
@@ -38,20 +38,34 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_nib_repacked_glu(
                 }
                 const size_t   idx = (size_t) row * nsp + sb;
                 const uint4    q   = nib[idx];
-                const uint16_t db  = dp[idx];
-                const float    dw  = __half2float(*reinterpret_cast<const __half *>(&db));
+                const float    dw  = repack_nib_scale<MODE>(dp, idx);
                 const uint32_t qa[4] = { q.x, q.y, q.z, q.w };
                 int idot = 0;
+                if constexpr (MODE == REPACK_NIB_MXFP4) {
+                    const int2 a = repack_mxfp4_lut(qa[0]);
+                    const int2 b = repack_mxfp4_lut(qa[1]);
+                    const int2 c = repack_mxfp4_lut(qa[2]);
+                    const int2 d = repack_mxfp4_lut(qa[3]);
+                    idot = ggml_cuda_dp4a(a.x, xq32[0], idot);
+                    idot = ggml_cuda_dp4a(a.y, xq32[1], idot);
+                    idot = ggml_cuda_dp4a(b.x, xq32[2], idot);
+                    idot = ggml_cuda_dp4a(b.y, xq32[3], idot);
+                    idot = ggml_cuda_dp4a(c.x, xq32[4], idot);
+                    idot = ggml_cuda_dp4a(c.y, xq32[5], idot);
+                    idot = ggml_cuda_dp4a(d.x, xq32[6], idot);
+                    idot = ggml_cuda_dp4a(d.y, xq32[7], idot);
+                } else {
 #pragma unroll
-                for (int j = 0; j < 4; j++) {
-                    if constexpr (MODE == REPACK_NIB_Q4_0) {
-                        idot = ggml_cuda_dp4a((int)( qa[j]       & 0x0F0F0F0Fu), xq32[j],     idot);
-                        idot = ggml_cuda_dp4a((int)((qa[j] >> 4) & 0x0F0F0F0Fu), xq32[j + 4], idot);
-                    } else {
-                        int lo, hi;
-                        repack_nib_decode<MODE>(qa[j], lo, hi);
-                        idot = ggml_cuda_dp4a(lo, xq32[j],     idot);
-                        idot = ggml_cuda_dp4a(hi, xq32[j + 4], idot);
+                    for (int j = 0; j < 4; j++) {
+                        if constexpr (MODE == REPACK_NIB_Q4_0) {
+                            idot = ggml_cuda_dp4a((int)( qa[j]       & 0x0F0F0F0Fu), xq32[j],     idot);
+                            idot = ggml_cuda_dp4a((int)((qa[j] >> 4) & 0x0F0F0F0Fu), xq32[j + 4], idot);
+                        } else {
+                            int lo, hi;
+                            repack_nib_decode<MODE>(qa[j], lo, hi);
+                            idot = ggml_cuda_dp4a(lo, xq32[j],     idot);
+                            idot = ggml_cuda_dp4a(hi, xq32[j + 4], idot);
+                        }
                     }
                 }
                 acc[w2][r] += dw * dx * (float) (idot - 8 * xqsum);
@@ -630,11 +644,12 @@ void ggml_cuda_mul_mat_repacked_fused_glu(ggml_backend_cuda_context & ctx,
         const block_q8_1 * xq = repack_quantize_x(ctx, src1, ne10_padded, src1_q8_1, stream);
         // nibble planes (ported from furnace gfx906-perf 7f70fff53)
         if (up_w->type == GGML_TYPE_Q4_0 || up_w->type == GGML_TYPE_IQ4_NL || up_w->type == GGML_TYPE_IQ4_XS ||
-                up_w->type == GGML_TYPE_IQ3_S) {
+                up_w->type == GGML_TYPE_IQ3_S || up_w->type == GGML_TYPE_MXFP4) {
             const dim3 grid((ne01 + 7) / 8, 1, 1);
             switch (up_w->type) {
                 case GGML_TYPE_Q4_0:  mul_mat_vec_nib_repacked_glu<REPACK_NIB_Q4_0> <<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
                 case GGML_TYPE_IQ3_S: mul_mat_vec_nib_repacked_glu<REPACK_NIB_IQ3S> <<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
+                case GGML_TYPE_MXFP4: mul_mat_vec_nib_repacked_glu<REPACK_NIB_MXFP4><<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
                 default:              mul_mat_vec_nib_repacked_glu<REPACK_NIB_IQ4NL><<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
             }
             return;

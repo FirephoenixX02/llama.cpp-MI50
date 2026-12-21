@@ -665,26 +665,44 @@ static __global__ void __launch_bounds__(256, HAS_IDS ? MMQ_RP_OCC_ID : 2) mmq_g
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
-// MMQ on the nibble + fp16 scale planes (Q4_0 and the IQ4 family): the Q5_1 tile with the weights
-// decoded to signed int8 once at LDS staging (sub8 or the codebook) and one float scale per
-// (row, sub-block). Dense only.
+// MMQ on the nibble + scale planes (Q4_0, the IQ4 family and MXFP4): the Q5_1 tile with the
+// weights decoded to signed int8 once at LDS staging (sub8 or the codebook) and one float
+// scale per (row, sub-block). Dense and MoE.
 // Ported from furnace gfx906-perf 7f70fff53 (sixvolts + Claude Fable 5.1).
-template <int MODE, int TN_>
-static __global__ void __launch_bounds__(256, 2) mmq_gemm_nib_repacked(
+template <int MODE, bool HAS_IDS, int TN_>
+static __global__ void __launch_bounds__(256, HAS_IDS ? MMQ_RP_OCC_ID : 2) mmq_gemm_nib_repacked(
         const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
         float * __restrict__ y, const uint32_t ne0, const uint32_t ne1,
-        const uint32_t n_tok, const uint32_t x_stride, const uint32_t dst_s1) {
+        const uint32_t n_tok, const uint32_t x_stride,
+        const int32_t * __restrict__ ids_src1, const int32_t * __restrict__ ids_dst,
+        const int32_t * __restrict__ expert_bounds, const int32_t * __restrict__ tile_off,
+        const int32_t * __restrict__ tile_expert,
+        const uint32_t n_expert, const size_t expert_stride, const uint32_t dst_s1) {
 #if defined(GGML_USE_HIP) && defined(GCN)
     const int t  = threadIdx.x;
     const int tx = t & 15;
     const int ty = t >> 4;
     const uint32_t row0 = blockIdx.x * MMQ_RP_BM;
-    const uint32_t tok0 = blockIdx.y * (16 * TN_);
+    uint32_t tok0 = blockIdx.y * (16 * TN_);
+    uint32_t a_base = 0, a_end = 0;
+    if constexpr (HAS_IDS) {
+        if (blockIdx.y >= (uint32_t) tile_off[n_expert]) {
+            return;
+        }
+        const uint32_t e = (uint32_t) tile_expert[blockIdx.y];
+        const uint32_t local_tile = blockIdx.y - (uint32_t) tile_off[e];
+        a_base = (uint32_t) expert_bounds[e] + local_tile * (16 * TN_);
+        a_end  = (uint32_t) expert_bounds[e + 1];
+        wbase += e * expert_stride;
+        tok0   = 0;
+    } else {
+        GGML_UNUSED_VARS(ids_src1, ids_dst, expert_bounds, tile_off, tile_expert, n_expert, expert_stride);
+    }
 
     const uint32_t n_sub = ne0 >> 5;
     const uint32_t nsp   = ((n_sub & (n_sub - 1u)) == 0u) ? (n_sub + 1u) : n_sub;
     const uint4    * nib = reinterpret_cast<const uint4 *>(wbase);
-    const uint16_t * dp  = reinterpret_cast<const uint16_t *>(wbase + (size_t) ne1 * nsp * 16);
+    const uint8_t  * dp  = wbase + (size_t) ne1 * nsp * 16;
 
     __shared__ __align__(16) int sW8[MMQ_RP_BM][MMQ_RP_BK * 8 + 4]; // 144 B rows: 2-way instead of 16-way bank conflicts
     __shared__ float      sWs[MMQ_RP_BM][MMQ_RP_BK];
@@ -701,13 +719,27 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_nib_repacked(
         if (wrow < ne1 && sb < n_sub) {
             const size_t   idx = (size_t) wrow * nsp + sb;
             const uint4    q   = nib[idx];
-            const uint32_t qa[4] = { q.x, q.y, q.z, q.w };
+            if constexpr (MODE == REPACK_NIB_MXFP4) {
+                const int2 a = repack_mxfp4_lut(q.x);
+                const int2 b = repack_mxfp4_lut(q.y);
+                const int2 c = repack_mxfp4_lut(q.z);
+                const int2 d = repack_mxfp4_lut(q.w);
+                sW8[lr][lk * 8 + 0] = a.x;
+                sW8[lr][lk * 8 + 1] = a.y;
+                sW8[lr][lk * 8 + 2] = b.x;
+                sW8[lr][lk * 8 + 3] = b.y;
+                sW8[lr][lk * 8 + 4] = c.x;
+                sW8[lr][lk * 8 + 5] = c.y;
+                sW8[lr][lk * 8 + 6] = d.x;
+                sW8[lr][lk * 8 + 7] = d.y;
+            } else {
+                const uint32_t qa[4] = { q.x, q.y, q.z, q.w };
 #pragma unroll
-            for (int j = 0; j < 4; j++) {
-                repack_nib_decode<MODE>(qa[j], sW8[lr][lk * 8 + j], sW8[lr][lk * 8 + 4 + j]);
+                for (int j = 0; j < 4; j++) {
+                    repack_nib_decode<MODE>(qa[j], sW8[lr][lk * 8 + j], sW8[lr][lk * 8 + 4 + j]);
+                }
             }
-            const uint16_t db = dp[idx];
-            sWs[lr][lk] = __half2float(*reinterpret_cast<const __half *>(&db));
+            sWs[lr][lk] = repack_nib_scale<MODE>(dp, idx);
         } else {
 #pragma unroll
             for (int j = 0; j < 8; j++) {
@@ -716,8 +748,18 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_nib_repacked(
             sWs[lr][lk] = 0.0f;
         }
         if (xstage) {
-            if (tok0 + lr < n_tok && sb < n_sub) {
-                mmq_x8_stage(sX[lr][lk], xq[(size_t) (tok0 + lr) * x_stride + sb]);
+            bool   valid = sb < n_sub;
+            size_t xrow  = 0;
+            if constexpr (HAS_IDS) {
+                const uint32_t a = a_base + lr;
+                valid = valid && a < a_end;
+                xrow  = valid ? (size_t) ids_src1[a] : 0;
+            } else {
+                valid = valid && tok0 + lr < n_tok;
+                xrow  = tok0 + lr;
+            }
+            if (valid) {
+                mmq_x8_stage(sX[lr][lk], xq[xrow * x_stride + sb]);
             } else {
                 sX[lr][lk].d = 0.0f; sX[lr][lk].s = 0.0f;
             }
@@ -734,12 +776,25 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_nib_repacked(
 #pragma unroll
                 for (int r = 0; r < MMQ_RP_TM; r++) {
                     const int * w8 = &sW8[ty + r * 16][kk * 8];
-                    int idot = 0;
+                    if constexpr (MODE == REPACK_NIB_MXFP4) {
+                        // Stock MXFP4 MMQ scales each 16-value half separately; keep the same
+                        // split so the rounding matches.
+                        int idot0 = 0, idot1 = 0;
 #pragma unroll
-                    for (int j = 0; j < 8; j++) {
-                        idot = ggml_cuda_dp4a(w8[j], xq32[j], idot);
+                        for (int j = 0; j < 4; j++) {
+                            idot0 = ggml_cuda_dp4a(w8[j],     xq32[j],     idot0);
+                            idot1 = ggml_cuda_dp4a(w8[j + 4], xq32[j + 4], idot1);
+                        }
+                        const float dw = sWs[ty + r * 16][kk] * dx;
+                        acc[r][n] += dw * (float) idot0 + dw * (float) idot1;
+                    } else {
+                        int idot = 0;
+#pragma unroll
+                        for (int j = 0; j < 8; j++) {
+                            idot = ggml_cuda_dp4a(w8[j], xq32[j], idot);
+                        }
+                        acc[r][n] += sWs[ty + r * 16][kk] * dx * (float) idot;
                     }
-                    acc[r][n] += sWs[ty + r * 16][kk] * dx * (float) idot;
                 }
             }
         }
@@ -754,14 +809,22 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_nib_repacked(
         }
 #pragma unroll
         for (int n = 0; n < TN_; n++) {
-            const uint32_t tok = tok0 + tx + n * 16;
-            if (tok < n_tok) {
-                y[(size_t) tok * dst_s1 + row] = acc[r][n];
+            if constexpr (HAS_IDS) {
+                const uint32_t a = a_base + tx + n * 16;
+                if (a < a_end) {
+                    y[(size_t) ids_dst[a] * dst_s1 + row] = acc[r][n];
+                }
+            } else {
+                const uint32_t tok = tok0 + tx + n * 16;
+                if (tok < n_tok) {
+                    y[(size_t) tok * dst_s1 + row] = acc[r][n];
+                }
             }
         }
     }
 #else
-    GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, n_tok, x_stride, dst_s1);
+    GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, n_tok, x_stride, ids_src1, ids_dst, expert_bounds,
+                     tile_off, tile_expert, n_expert, expert_stride, dst_s1);
     NO_DEVICE_CODE;
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
@@ -1577,8 +1640,14 @@ static void repack_gcn_launch_mmq_dense_tn(ggml_type eff, const uint8_t * w, con
                 nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
             break;
         case GGML_TYPE_Q4_0:
-            mmq_gemm_nib_repacked<REPACK_NIB_Q4_0, TN><<<grid, 256, 0, stream>>>(
-                w, xq, dst_d, ne00, ne01, ne11, x_stride, ne01);
+            mmq_gemm_nib_repacked<REPACK_NIB_Q4_0, false, TN><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, ne11, x_stride,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
+            break;
+        case GGML_TYPE_MXFP4:
+            mmq_gemm_nib_repacked<REPACK_NIB_MXFP4, false, TN><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, ne11, x_stride,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
             break;
         case GGML_TYPE_Q2_K:
             mmq_gemm_q2_repacked<GGML_TYPE_Q2_K, TN><<<grid, 256, 0, stream>>>(
@@ -1590,12 +1659,14 @@ static void repack_gcn_launch_mmq_dense_tn(ggml_type eff, const uint8_t * w, con
             break;
         case GGML_TYPE_IQ4_NL:
         case GGML_TYPE_IQ4_XS:
-            mmq_gemm_nib_repacked<REPACK_NIB_IQ4NL, TN><<<grid, 256, 0, stream>>>(
-                w, xq, dst_d, ne00, ne01, ne11, x_stride, ne01);
+            mmq_gemm_nib_repacked<REPACK_NIB_IQ4NL, false, TN><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, ne11, x_stride,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
             break;
         case GGML_TYPE_IQ3_S:
-            mmq_gemm_nib_repacked<REPACK_NIB_IQ3S, TN><<<grid, 256, 0, stream>>>(
-                w, xq, dst_d, ne00, ne01, ne11, x_stride, ne01);
+            mmq_gemm_nib_repacked<REPACK_NIB_IQ3S, false, TN><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, ne11, x_stride,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
             break;
         default: GGML_ABORT("unsupported repack type");
     }
@@ -1652,6 +1723,12 @@ void repack_gcn_launch_mmq_id(ggml_type eff, const uint8_t * w, const block_q8_1
             break;
         case GGML_TYPE_Q8_0:
             mmq_gemm_q8_0_repacked<true, TN_ID><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, 0, x_stride,
+                ids_src1, ids_dst, expert_bounds, tile_off, tile_expert,
+                n_expert, expert_stride, dst_s1);
+            break;
+        case GGML_TYPE_MXFP4:
+            mmq_gemm_nib_repacked<REPACK_NIB_MXFP4, true, TN_ID><<<grid, 256, 0, stream>>>(
                 w, xq, dst_d, ne00, ne01, 0, x_stride,
                 ids_src1, ids_dst, expert_bounds, tile_off, tile_expert,
                 n_expert, expert_stride, dst_s1);

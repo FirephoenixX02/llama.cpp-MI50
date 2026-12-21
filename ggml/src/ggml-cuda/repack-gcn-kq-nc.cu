@@ -6,10 +6,14 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_kq_repacked_nc(
         float * __restrict__ y, const uint32_t ne0, const uint32_t ne1, const uint32_t x_stride) {
 #if defined(GGML_USE_HIP) && defined(GCN)
     static_assert(type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K ||
-                  type == GGML_TYPE_Q4_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_IQ3_S,
+                  type == GGML_TYPE_Q4_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS ||
+                  type == GGML_TYPE_IQ3_S || type == GGML_TYPE_MXFP4,
                   "unsupported type");
-    constexpr bool NIB  = type == GGML_TYPE_Q4_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_IQ3_S;
-    constexpr int  MODE = type == GGML_TYPE_Q4_0 ? REPACK_NIB_Q4_0 : type == GGML_TYPE_IQ3_S ? REPACK_NIB_IQ3S : REPACK_NIB_IQ4NL;
+    constexpr bool NIB  = type == GGML_TYPE_Q4_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS ||
+                          type == GGML_TYPE_IQ3_S || type == GGML_TYPE_MXFP4;
+    constexpr int  MODE = type == GGML_TYPE_Q4_0 ? REPACK_NIB_Q4_0 :
+                          type == GGML_TYPE_IQ3_S ? REPACK_NIB_IQ3S :
+                          type == GGML_TYPE_MXFP4 ? REPACK_NIB_MXFP4 : REPACK_NIB_IQ4NL;
     constexpr int ROWS = 2;
     const int wave = threadIdx.x >> 6;
     const int lane = threadIdx.x & 63;
@@ -47,13 +51,22 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_kq_repacked_nc(
             const uint4    q   = nib[idx];
             const uint32_t qa[4] = { q.x, q.y, q.z, q.w };
             if constexpr (NIB) {
-                // nibble + fp16 scale planes: decode to signed int8 once per row, no min term
-                const uint16_t db = reinterpret_cast<const uint16_t *>(p1)[idx];
-                s0[r] = __half2float(*reinterpret_cast<const __half *>(&db));
+                // nibble + scale planes: decode to signed int8 once per row, no min term
+                s0[r] = repack_nib_scale<MODE>(p1, idx);
                 s1[r] = 0.0f;
+                if constexpr (type == GGML_TYPE_MXFP4) {
+                    // split-half layout: low half is words 0-1, high half words 2-3
+                    const int2 a = repack_mxfp4_lut(qa[0]);
+                    const int2 b = repack_mxfp4_lut(qa[1]);
+                    const int2 c = repack_mxfp4_lut(qa[2]);
+                    const int2 d = repack_mxfp4_lut(qa[3]);
+                    wl[r][0] = a.x; wl[r][1] = a.y; wl[r][2] = b.x; wl[r][3] = b.y;
+                    wh[r][0] = c.x; wh[r][1] = c.y; wh[r][2] = d.x; wh[r][3] = d.y;
+                } else {
 #pragma unroll
-                for (int j = 0; j < 4; j++) {
-                    repack_nib_decode<MODE>(qa[j], wl[r][j], wh[r][j]);
+                    for (int j = 0; j < 4; j++) {
+                        repack_nib_decode<MODE>(qa[j], wl[r][j], wh[r][j]);
+                    }
                 }
                 continue;
             }
@@ -188,6 +201,7 @@ void repack_gcn_launch_kq_nc(ggml_type eff, const uint8_t * w, const block_q8_1 
         case GGML_TYPE_IQ4_NL: launch_mul_mat_vec_kq_repacked_nc<GGML_TYPE_IQ4_NL>(w, xq, dst_d, ne00, ne01, ne11, x_stride, stream); break;
         case GGML_TYPE_IQ4_XS: launch_mul_mat_vec_kq_repacked_nc<GGML_TYPE_IQ4_XS>(w, xq, dst_d, ne00, ne01, ne11, x_stride, stream); break;
         case GGML_TYPE_IQ3_S:  launch_mul_mat_vec_kq_repacked_nc<GGML_TYPE_IQ3_S> (w, xq, dst_d, ne00, ne01, ne11, x_stride, stream); break;
+        case GGML_TYPE_MXFP4:  launch_mul_mat_vec_kq_repacked_nc<GGML_TYPE_MXFP4> (w, xq, dst_d, ne00, ne01, ne11, x_stride, stream); break;
         default:               launch_mul_mat_vec_kq_repacked_nc<GGML_TYPE_Q6_K>  (w, xq, dst_d, ne00, ne01, ne11, x_stride, stream); break;
     }
 }
