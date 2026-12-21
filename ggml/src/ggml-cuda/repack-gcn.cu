@@ -59,6 +59,12 @@ bool ggml_cuda_repack_tensor_supported(const ggml_tensor * t) {
             }();
             return bf16 && compute_ok && ggml_n_dims(t) == 2;
         }
+        case GGML_TYPE_MXFP4: {
+            // Nibble plane + 1-byte e8m0 scale plane (17 B/block, VRAM-neutral). Dense and MoE.
+            // GGML_CUDA_REPACK_MXFP4=off opts out.
+            static const bool mxfp4 = repack_env_enabled("GGML_CUDA_REPACK_MXFP4", true);
+            return mxfp4 && t->ne[0] % 32 == 0;
+        }
         case GGML_TYPE_Q4_0: {
             // 2D weights only (no expert kernels yet); GGML_CUDA_REPACK_Q4_0=0 opts out
             // (ported from furnace gfx906-perf 7f70fff53, sixvolts + Claude Fable 5.1)
@@ -520,6 +526,42 @@ static void repack_q4_0_host(const block_q4_0 * blocks, uint8_t * dst, const int
     }
 }
 
+// MXFP4: each 32-weight sub-block stores its 16-weight low half (8 B) then high half (8 B),
+// each in the nibble layout the 16-entry expand expects (word0 bytes: w0|w4, w1|w5, w2|w6,
+// w3|w7), then a 1-byte e8m0 scale plane. Zero e8m0 decodes to 2^-127, not 0, so kernels
+// guard on sb < n_sub rather than relying on the padding scale.
+static void repack_mxfp4_host(const block_mxfp4 * blocks, uint8_t * dst, const int64_t ne0, const int64_t ne1) {
+    const int64_t n_blocks = ne0 / 32;
+    const int64_t nsp      = repack_q4k_nsp(ne0);
+    const size_t  nib_len  = (size_t) ne1 * nsp * 16;
+    memset(dst, 0, nib_len + (size_t) ne1 * nsp);
+    for (int64_t row = 0; row < ne1; row++) {
+        for (int64_t blk = 0; blk < n_blocks; blk++) {
+            const block_mxfp4 * b = &blocks[row * n_blocks + blk];
+            const size_t idx = (size_t)(row * nsp + blk);
+            uint8_t * q = dst + idx * 16;
+            // -0 (code 8) is canonicalized to +0 (code 0) so the device LUT's sign
+            // arithmetic never sees a negative zero.
+            uint8_t lo[16], hi[16];
+            for (int i = 0; i < 16; i++) {
+                lo[i] = b->qs[i] & 0x0F;
+                hi[i] = b->qs[i] >> 4;
+                lo[i] = lo[i] == 8 ? 0 : lo[i];
+                hi[i] = hi[i] == 8 ? 0 : hi[i];
+            }
+            for (int j = 0; j < 4; j++) {
+                // low half: weights j, 4+j, 8+j, 12+j (from qs byte low nibbles)
+                q[j]      = (uint8_t)(lo[j]      | (lo[j + 4]  << 4));
+                q[j + 4]  = (uint8_t)(lo[j + 8]  | (lo[j + 12] << 4));
+                // high half: weights 16+j, 20+j, 24+j, 28+j (from qs byte high nibbles)
+                q[j + 8]  = (uint8_t)(hi[j]      | (hi[j + 4]  << 4));
+                q[j + 12] = (uint8_t)(hi[j + 8]  | (hi[j + 12] << 4));
+            }
+            dst[nib_len + idx] = b->e;
+        }
+    }
+}
+
 // Q2_K: 16-weight chunks in the dp4a-ready transposed packing (see repack_q2_pad), the
 // sc|m bytes in sub-block order, then raw fp16 d, dmin per 256 weights. Same 84 B per
 // superblock as block_q2_K, so the buffer is the size of the file tensor.
@@ -750,7 +792,8 @@ static void ggml_cuda_mul_mat_repacked_slice(ggml_backend_cuda_context & ctx,
         return;
     }
     static const bool no_kq_nc = getenv("GGML_CUDA_NO_KQ_NC") != nullptr;
-    const bool eff_nib = eff == GGML_TYPE_Q4_0 || eff == GGML_TYPE_IQ4_NL || eff == GGML_TYPE_IQ4_XS || eff == GGML_TYPE_IQ3_S;
+    const bool eff_nib = eff == GGML_TYPE_Q4_0 || eff == GGML_TYPE_IQ4_NL || eff == GGML_TYPE_IQ4_XS ||
+                         eff == GGML_TYPE_IQ3_S || eff == GGML_TYPE_MXFP4;
     if (!no_kq_nc &&
         (((eff == GGML_TYPE_Q4_K || (src0->type == GGML_TYPE_Q3_K && eff == GGML_TYPE_Q6_K) || eff_nib) && ne11 >= 2 && ne11 <= 16) ||
          ((eff == GGML_TYPE_Q5_K || (eff == GGML_TYPE_Q6_K && src0->type != GGML_TYPE_Q3_K)) && ne11 >= 9 && ne11 <= 16))) {
@@ -1217,7 +1260,7 @@ bool ggml_cuda_repack_should_fuse_glu(const ggml_tensor * up, const ggml_tensor 
     // Q8_0 / Q4_0 / IQ family: dense decode only
     // (ported from furnace gfx906-perf 7f70fff53, sixvolts + Claude Fable 5.1)
     const bool dense_only = wu->type == GGML_TYPE_Q8_0 || wu->type == GGML_TYPE_Q4_0 || wu->type == GGML_TYPE_IQ4_NL ||
-                            wu->type == GGML_TYPE_IQ4_XS || wu->type == GGML_TYPE_IQ3_S;
+                            wu->type == GGML_TYPE_IQ4_XS || wu->type == GGML_TYPE_IQ3_S || wu->type == GGML_TYPE_MXFP4;
     if (wu->type != GGML_TYPE_Q4_K && !(dense_only && up->src[2] == nullptr)) {
         return false;
     }
@@ -1293,6 +1336,7 @@ static void ggml_backend_cuda_repack_buffer_set_tensor(
             case GGML_TYPE_Q5_1: repack_q5_1_host((const block_q5_1 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q8_0: repack_q8_0_host((const block_q8_0 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q4_0: repack_q4_0_host((const block_q4_0 *) src_e, dst_e, ne0, ne1); break;
+            case GGML_TYPE_MXFP4: repack_mxfp4_host((const block_mxfp4 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q2_K: repack_q2k_host((const block_q2_K *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q2_0: repack_q2_0_host((const block_q2_0 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_BF16: repack_bf16_as_f16_host((const ggml_bf16_t *) src_e, (ggml_fp16_t *) dst_e, ne0 * ne1); break;

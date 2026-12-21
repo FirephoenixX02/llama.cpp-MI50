@@ -96,6 +96,8 @@ static inline size_t repack_gcn_nbytes(const ggml_type type_in, const int64_t ne
         case GGML_TYPE_Q6_K: return (size_t) ne1 * (nsp * 26 + n_blocks * 2);
         case GGML_TYPE_Q8_0: return (size_t) ne1 * nsp * 34;
         case GGML_TYPE_Q5_1: return (size_t) ne1 * nsp * 24;
+        // MXFP4: 16 B packed nibbles + 1 B e8m0 scale per 32-weight sub-block, VRAM-neutral (17 B/block).
+        case GGML_TYPE_MXFP4: return (size_t) ne1 * nsp * 17;
         case GGML_TYPE_Q4_0:
         case GGML_TYPE_IQ4_NL:
         case GGML_TYPE_IQ4_XS:
@@ -190,7 +192,7 @@ static __device__ __forceinline__ uint32_t repack_spread1_hi(const uint32_t h) {
 // --- nibble + fp16 scale plane formats (Q4_0 now; IQ4_NL / IQ4_XS / IQ3_S relabel onto the same
 // planes with a 16-entry codebook instead of q - 8, crossport R11/R12) ------------------------------
 // Ported from furnace gfx906-perf 7f70fff53 (sixvolts + Claude Fable 5.1).
-enum { REPACK_NIB_Q4_0 = 0, REPACK_NIB_IQ4NL = 1, REPACK_NIB_IQ3S = 2 };
+enum { REPACK_NIB_Q4_0 = 0, REPACK_NIB_IQ4NL = 1, REPACK_NIB_IQ3S = 2, REPACK_NIB_MXFP4 = 3 };
 
 // bytewise v - 8 on four nibbles without inter-byte borrow: the signed int8 Q4_0 weight dp4a wants
 static __device__ __forceinline__ uint32_t repack_sub8(const uint32_t v) {
@@ -200,16 +202,52 @@ static __device__ __forceinline__ uint32_t repack_sub8(const uint32_t v) {
 // IQ3_S values are the odd numbers -15..15: nibble n <-> 2n - 15
 static const __device__ int8_t repack_kvalues_iq3s[16] = { -15, -13, -11, -9, -7, -5, -3, -1, 1, 3, 5, 7, 9, 11, 13, 15 };
 
+// MXFP4 nibble expand on GCN: 2 v_perm (8-entry magnitude LUT) instead of the 6
+// get_int_from_table_16 uses. Host repack canonicalizes code 8 (-0) to 0, so the
+// two's-complement sign step never has to handle a negative zero.
+static __device__ __forceinline__ int2 repack_mxfp4_lut(const uint32_t q) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    const uint32_t * mags32 = (const uint32_t *) ggml_gcn_mxfp4_magnitudes;
+    const uint32_t q_even = q;
+    const uint32_t q_odd  = q >> 4;
+    const uint32_t sign_even = (q_even >> 3) & 0x01010101u;
+    const uint32_t sign_odd  = (q_odd  >> 3) & 0x01010101u;
+    const uint32_t mag_even = __builtin_amdgcn_perm(mags32[1], mags32[0], q_even & 0x07070707u);
+    const uint32_t mag_odd  = __builtin_amdgcn_perm(mags32[1], mags32[0], q_odd  & 0x07070707u);
+    const uint32_t res_x = (mag_even ^ ((sign_even << 8) - sign_even)) + sign_even;
+    const uint32_t res_y = (mag_odd  ^ ((sign_odd  << 8) - sign_odd))  + sign_odd;
+    return make_int2((int) res_x, (int) res_y);
+#else
+    return get_int_from_table_16((int) q, kvalues_mxfp4);
+#endif
+}
+
 // one nibble word (weights 4j..4j+3 low, 16+4j..16+4j+3 high) to two signed int8 dp4a words
 template <int MODE>
 static __device__ __forceinline__ void repack_nib_decode(const uint32_t q, int & lo, int & hi) {
     if constexpr (MODE == REPACK_NIB_Q4_0) {
         lo = (int) repack_sub8( q       & 0x0F0F0F0Fu);
         hi = (int) repack_sub8((q >> 4) & 0x0F0F0F0Fu);
+    } else if constexpr (MODE == REPACK_NIB_MXFP4) {
+        const int2 v = repack_mxfp4_lut(q);
+        lo = v.x;
+        hi = v.y;
     } else {
         const int2 v = get_int_from_table_16((int) q, MODE == REPACK_NIB_IQ4NL ? kvalues_iq4nl : repack_kvalues_iq3s);
         lo = v.x;
         hi = v.y;
+    }
+}
+
+// Scale-plane entry for the nibble formats: MXFP4 has a 1-byte e8m0 scale (the stock 0.5
+// fold matches vec_dot_mxfp4_q8_1), the others a 2-byte fp16 scale per sub-block.
+template <int MODE>
+static __device__ __forceinline__ float repack_nib_scale(const uint8_t * scales, const size_t idx) {
+    if constexpr (MODE == REPACK_NIB_MXFP4) {
+        return ggml_cuda_e8m0_to_fp32(scales[idx]) * 0.5f;
+    } else {
+        const uint16_t db = reinterpret_cast<const uint16_t *>(scales)[idx];
+        return __half2float(*reinterpret_cast<const __half *>(&db));
     }
 }
 
