@@ -71,7 +71,7 @@ static size_t repack_q2_nbytes(const ggml_type type, const int64_t ne0, const in
 //   Q5_K: 16 nib + 4 qh + 2 sc|m per sub-block, 4 per superblock
 //   Q6_K: 16 nib + 8 h2 + 2 signed-scale-pair per sub-block, 2 (d) per superblock
 //   Q8_0: 32 qs + 2 (d fp16) per sub-block
-//   Q5_1: 16 nib + 4 qh + 4 (d, m fp16) per sub-block
+//   Q5_1: 16 nib + 4 qh + 4 (d, m fp16) per sub-block (Q5_0 uses this layout with m = -16*d)
 //   Q4_0: 16 nib + 2 (d fp16) per sub-block (crossport R11; the IQ4 family shares this layout)
 // Q3_K is stored and computed as Q6_K planes (crossport R12, exact: q6 = q3 + 28 with the same
 // signed per-16 scales), so it runs the Q6_K kernels; its own 3-bit kernels stay behind
@@ -82,6 +82,9 @@ static inline ggml_type repack_eff_type(const ggml_type type) {
         const char * e = getenv("GGML_CUDA_Q3K_RELABEL");
         return e == nullptr || e[0] != '0';
     }();
+    if (type == GGML_TYPE_Q5_0) {
+        return GGML_TYPE_Q5_1;
+    }
     return (type == GGML_TYPE_Q3_K && relabel) ? GGML_TYPE_Q6_K : type;
 }
 

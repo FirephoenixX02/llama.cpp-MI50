@@ -1341,7 +1341,7 @@ bool ggml_cuda_mul_mat_id_repacked_down_reduce(ggml_backend_cuda_context & ctx,
     const int64_t ne01 = src0->ne[1];
     const int64_t n_expert_used = ids->ne[0];
     const int64_t n_sub = ne00 / 32;
-    if (down_r <= 0 || src0->type != GGML_TYPE_Q5_1 || ne00 % 32 != 0 || n_sub > 64 || n_expert_used * n_sub > 256 ||
+    if (down_r <= 0 || (src0->type != GGML_TYPE_Q5_1 && src0->type != GGML_TYPE_Q5_0) || ne00 % 32 != 0 || n_sub > 64 || n_expert_used * n_sub > 256 ||
             ids->ne[1] != 1 || ids->nb[0] != sizeof(int32_t) || src1->type != GGML_TYPE_F32 || src1->ne[2] != 1 ||
             src1->ne[3] != 1 || src1->nb[0] != sizeof(float) || (src1->ne[1] != 1 && src1->ne[1] != n_expert_used) ||
             dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(dst) || ggml_nelements(dst) != ne01 ||

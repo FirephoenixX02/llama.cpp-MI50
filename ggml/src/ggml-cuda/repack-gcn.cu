@@ -31,11 +31,15 @@ bool ggml_cuda_repack_tensor_supported(const ggml_tensor * t) {
             static const bool q8 = repack_env_enabled("GGML_CUDA_REPACK_Q8_0", true);
             return q8 && t->ne[0] % 32 == 0;
         }
-        case GGML_TYPE_Q5_1: {
+        case GGML_TYPE_Q5_1:
+        case GGML_TYPE_Q5_0: {
             // K only needs to be a multiple of 32 (qwen4exp ffn_down_exps has K=640);
-            // GGML_CUDA_REPACK_Q5_1=off opts out.
+            // Q5_0 is stored in the Q5_1 layout with m = -16*d, so it runs the Q5_1 kernels.
+            // GGML_CUDA_REPACK_Q5_1=off / GGML_CUDA_REPACK_Q5_0=off opt out.
             static const bool q51 = repack_env_enabled("GGML_CUDA_REPACK_Q5_1", true);
-            return q51 && t->ne[0] % 32 == 0;
+            static const bool q50 = repack_env_enabled("GGML_CUDA_REPACK_Q5_0", true);
+            const bool on = t->type == GGML_TYPE_Q5_0 ? q50 : q51;
+            return on && t->ne[0] % 32 == 0;
         }
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q2_0: {
@@ -504,6 +508,42 @@ static void repack_q5_1_host(const block_q5_1 * blocks, uint8_t * dst, const int
             }
             memcpy(dst + nib_len + idx * 4, &qh_packed, 4);
             memcpy(dst + nib_len + qh_len + idx * 4, &b->dm, 4);
+        }
+    }
+}
+
+// Q5_0 in the Q5_1 layout: same qs/qh planes, d unchanged, m = -16*d (exact fp16 exponent shift).
+static void repack_q5_0_as_q5_1_host(const block_q5_0 * blocks, uint8_t * dst, const int64_t ne0, const int64_t ne1) {
+    const int64_t n_blocks = ne0 / 32;
+    const int64_t nsp      = repack_q4k_nsp(ne0);
+    const size_t  nib_len  = (size_t) ne1 * nsp * 16;
+    const size_t  qh_len   = (size_t) ne1 * nsp * 4;
+
+    memset(dst, 0, nib_len + qh_len + (size_t) ne1 * nsp * 4);
+
+    for (int64_t row = 0; row < ne1; row++) {
+        for (int64_t blk = 0; blk < n_blocks; blk++) {
+            const block_q5_0 * b = &blocks[row * n_blocks + blk];
+            const size_t idx = (size_t)(row * nsp + blk);
+
+            memcpy(dst + idx * 16, b->qs, 16);
+
+            uint32_t qh_raw;
+            memcpy(&qh_raw, b->qh, 4);
+            uint32_t qh_packed = 0;
+            for (int j = 0; j < 4; j++) {
+                for (int bb = 0; bb < 4; bb++) {
+                    qh_packed |= ((qh_raw >> (4 * j + bb))      & 1u) << (4 * (2 * j)     + bb);
+                    qh_packed |= ((qh_raw >> (16 + 4 * j + bb)) & 1u) << (4 * (2 * j + 1) + bb);
+                }
+            }
+            memcpy(dst + nib_len + idx * 4, &qh_packed, 4);
+
+            const float d = repack_half_bits_to_f32(&b->d);
+            const ggml_fp16_t m = ggml_fp32_to_fp16(-16.0f * d);
+            uint8_t * dm = dst + nib_len + qh_len + idx * 4;
+            memcpy(dm, &b->d, 2);
+            memcpy(dm + 2, &m, 2);
         }
     }
 }
@@ -1334,6 +1374,7 @@ static void ggml_backend_cuda_repack_buffer_set_tensor(
             case GGML_TYPE_Q5_K: repack_q5k_host ((const block_q5_K *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q6_K: repack_q6k_host ((const block_q6_K *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q5_1: repack_q5_1_host((const block_q5_1 *) src_e, dst_e, ne0, ne1); break;
+            case GGML_TYPE_Q5_0: repack_q5_0_as_q5_1_host((const block_q5_0 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q8_0: repack_q8_0_host((const block_q8_0 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q4_0: repack_q4_0_host((const block_q4_0 *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_MXFP4: repack_mxfp4_host((const block_mxfp4 *) src_e, dst_e, ne0, ne1); break;
