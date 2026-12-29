@@ -1584,7 +1584,7 @@ static bool launch_fattn_tile_vega_native(ggml_backend_cuda_context & ctx, ggml_
 #endif // defined(GGML_USE_HIP)
 
 template <int DKQ, int DV, int ncols2, bool use_logit_softcap, ggml_type type_K, ggml_type type_V, bool bias_indexed, bool use_kv_rows>
-static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     using T_K = decltype(ggml_cuda_fattn_kv_dtype<type_K>());
     using T_V = decltype(ggml_cuda_fattn_kv_dtype<type_V>());
 
@@ -1885,6 +1885,10 @@ bool ggml_cuda_flash_attn_ext_tile_can_use_quant(const int cc, const ggml_tensor
 
 // Whether the tile kernel for quantized K/V data is preferred over the other kernels.
 bool ggml_cuda_flash_attn_ext_tile_shall_use_quant(const int cc, const ggml_tensor * dst);
+
+#define DECL_FATTN_TILE_SWITCH_NCOLS1(DKQ, DV, ncols2, softcap, type_K, type_V, bias_indexed, use_kv_rows) \
+    template void launch_fattn_tile_switch_ncols1                             \
+    <DKQ, DV, ncols2, softcap, type_K, type_V, bias_indexed, use_kv_rows>(ggml_backend_cuda_context &, ggml_tensor *);
 
 #define DECL_FATTN_TILE_CASE(DKQ, DV, type_K, type_V)                         \
     template void ggml_cuda_flash_attn_ext_tile_case                          \

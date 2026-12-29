@@ -2,4 +2,8 @@
 
 #include "../fattn-tile.cuh"
 
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(40, 40, 1, false, GGML_TYPE_F16, GGML_TYPE_F16, false, false);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(40, 40, 1, false, GGML_TYPE_F16, GGML_TYPE_F16, false, true);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(40, 40, 1, true, GGML_TYPE_F16, GGML_TYPE_F16, false, false);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(40, 40, 1, true, GGML_TYPE_F16, GGML_TYPE_F16, false, true);
 DECL_FATTN_TILE_CASE(40, 40, GGML_TYPE_F16, GGML_TYPE_F16);

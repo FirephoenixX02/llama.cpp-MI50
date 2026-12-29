@@ -2,4 +2,12 @@
 
 #include "../fattn-tile.cuh"
 
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 2, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 2, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 1, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 1, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 2, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 2, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 1, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(96, 96, 1, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
 DECL_FATTN_TILE_CASE(96, 96, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);

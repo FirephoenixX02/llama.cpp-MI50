@@ -2,4 +2,28 @@
 
 #include "../fattn-tile.cuh"
 
+#ifdef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 32, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+#endif
+#ifdef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 32, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
+#endif
+#ifndef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 16, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+#endif
+#ifndef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 16, false, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
+#endif
+#ifdef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 32, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+#endif
+#ifdef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 32, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
+#endif
+#ifndef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 16, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, false);
+#endif
+#ifndef GGML_USE_HIP
+extern DECL_FATTN_TILE_SWITCH_NCOLS1(320, 256, 16, true, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, false, true);
+#endif
 DECL_FATTN_TILE_CASE(320, 256, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);
