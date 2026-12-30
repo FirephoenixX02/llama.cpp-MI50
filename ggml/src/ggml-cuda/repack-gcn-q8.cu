@@ -731,14 +731,10 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q8_0_repacked_multi_nc
 // live accumulator count and the LDS footprint (the extra passes re-read the weight halves, mostly
 // as L2 hits); the per (row, column) K-chunk order is unchanged, so results stay identical.
 // Ported from furnace gfx906-perf 69db7bf5d (sixvolts + Claude Fable 5.1).
-template <int NC, int ROWS>
+template <int NC, int ROWS, int GC = (NC <= 5 ? NC : 4)>
 static __global__ void __launch_bounds__(256) mul_mat_vec_q8_0_repacked_lds_nc(
         const q8_multi_args args, const block_q8_1 * __restrict__ xq, const uint32_t ne0, const uint32_t x_stride) {
 #if defined(GGML_USE_HIP) && defined(GCN)
-    // column groups keep the live accumulator count low on wave64; only NC = 6..8 needs
-    // the split (ceil(NC/4) passes, second pass re-reads the weight halves as L2 hits),
-    // NC <= 5 was already at 10 waves and keeps the single pass
-    constexpr int GC = NC <= 5 ? NC : 4;
     __shared__ int4  sxq[GC][32][2];
     __shared__ float sxd[GC][32];
     const int lane = threadIdx.x % 64;
@@ -833,6 +829,38 @@ static void launch_q8_lds_nc(const q8_multi_args & args, const uint32_t rows, co
         const uint32_t ne0, const uint32_t x_stride, cudaStream_t stream) {
     const dim3 grid((rows + 15) / 16);
     mul_mat_vec_q8_0_repacked_lds_nc<NC, 4><<<grid, 256, 0, stream>>>(args, xq, ne0, x_stride);
+}
+
+// Wide Q8_0 batch (dense or grouped): keep 5-16 columns in one weight pass (ROWS=1, one column group).
+template <int NC>
+static void launch_q8_lds_nc_wide(const q8_multi_args & args, const uint32_t rows, const block_q8_1 * xq,
+        const uint32_t ne0, const uint32_t x_stride, cudaStream_t stream) {
+    const dim3 grid((rows + 3) / 4);
+    mul_mat_vec_q8_0_repacked_lds_nc<NC, 1, NC><<<grid, 256, 0, stream>>>(args, xq, ne0, x_stride);
+}
+
+static bool q8_lds_nc_wide_dispatch(const q8_multi_args & args, const uint32_t rows, const block_q8_1 * xq,
+        const int64_t ne11, const uint32_t ne0, const uint32_t x_stride, cudaStream_t stream) {
+    static const bool disabled = getenv("GGML_CUDA_NO_Q8_NC_CHUNK") != nullptr;
+    if (disabled) {
+        return false;
+    }
+    switch (ne11) {
+        case  5: launch_q8_lds_nc_wide< 5>(args, rows, xq, ne0, x_stride, stream); break;
+        case  6: launch_q8_lds_nc_wide< 6>(args, rows, xq, ne0, x_stride, stream); break;
+        case  7: launch_q8_lds_nc_wide< 7>(args, rows, xq, ne0, x_stride, stream); break;
+        case  8: launch_q8_lds_nc_wide< 8>(args, rows, xq, ne0, x_stride, stream); break;
+        case  9: launch_q8_lds_nc_wide< 9>(args, rows, xq, ne0, x_stride, stream); break;
+        case 10: launch_q8_lds_nc_wide<10>(args, rows, xq, ne0, x_stride, stream); break;
+        case 11: launch_q8_lds_nc_wide<11>(args, rows, xq, ne0, x_stride, stream); break;
+        case 12: launch_q8_lds_nc_wide<12>(args, rows, xq, ne0, x_stride, stream); break;
+        case 13: launch_q8_lds_nc_wide<13>(args, rows, xq, ne0, x_stride, stream); break;
+        case 14: launch_q8_lds_nc_wide<14>(args, rows, xq, ne0, x_stride, stream); break;
+        case 15: launch_q8_lds_nc_wide<15>(args, rows, xq, ne0, x_stride, stream); break;
+        case 16: launch_q8_lds_nc_wide<16>(args, rows, xq, ne0, x_stride, stream); break;
+        default: return false;
+    }
+    return true;
 }
 
 static bool q8_lds_nc_dispatch(const q8_multi_args & args, const uint32_t rows, const block_q8_1 * xq,
@@ -1111,6 +1139,14 @@ bool repack_gcn_q8_dense_slice(const uint8_t * w, const block_q8_1 * xq, float *
     static const bool no_chunk = getenv("GGML_CUDA_NO_Q8_NC_CHUNK") != nullptr;
     if (!no_chunk && !no_nc && ne11 > 8 && ne11 <= 32 && ne00 * ne01 <= (int64_t) 64 << 20 &&
             ne01 % 4 == 0 && ne00 / 32 > 32) {
+        if (ne11 <= 16) {
+            q8_multi_args one = {};
+            one.w[0] = w; one.y[0] = dst_d; one.ne1[0] = (uint32_t) ne01;
+            one.start[0] = 0; one.start[1] = UINT32_MAX; one.start[2] = UINT32_MAX;
+            if (q8_lds_nc_wide_dispatch(one, (uint32_t) ne01, xq, ne11, (uint32_t) ne00, (uint32_t) x_stride, stream)) {
+                return true;
+            }
+        }
         for (int64_t c0 = 0; c0 < ne11; c0 += 8) {
             const int64_t nc = ne11 - c0 >= 8 ? 8 : ne11 - c0;
             if (nc >= 4) {
@@ -1143,6 +1179,9 @@ bool repack_gcn_q8_dense_slice(const uint8_t * w, const block_q8_1 * xq, float *
                 q8_multi_args one = {};
                 one.w[0] = w; one.y[0] = dst_d; one.ne1[0] = (uint32_t) ne01;
                 one.start[0] = 0; one.start[1] = UINT32_MAX; one.start[2] = UINT32_MAX;
+                if (q8_lds_nc_wide_dispatch(one, (uint32_t) ne01, xq, ne11, (uint32_t) ne00, (uint32_t) x_stride, stream)) {
+                    return;
+                }
                 if (q8_lds_rows_dispatch(one, (uint32_t) ne01, xq, ne11, (uint32_t) ne00, (uint32_t) x_stride, stream)) {
                     return;
                 }
@@ -1227,6 +1266,11 @@ void ggml_cuda_mul_mat_repacked_multi(ggml_backend_cuda_context & ctx, ggml_tens
     // several columns (speculative verify, several sequences): the nc kernel over the grouped rows
     const int64_t x_stride = ne10_padded / QK8_1;
     if (q8_lds_rows_dispatch(args, rows, xq, ne11, (uint32_t) ne00, (uint32_t) x_stride, stream)) {
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (ne11 >= 5 && ne11 <= 16 && ne00 / 32 > 32 &&
+            q8_lds_nc_wide_dispatch(args, rows, xq, ne11, (uint32_t) ne00, (uint32_t) x_stride, stream)) {
         CUDA_CHECK(cudaGetLastError());
         return;
     }
