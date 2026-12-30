@@ -286,9 +286,6 @@ static __global__ void flash_attn_ext_vec(
              // Increment pointers after each loop:
              K += use_kv_rows ? 0 : gridDim.y*nthreads*s11, V += use_kv_rows ? 0 : gridDim.y*nthreads*s21, maskh += gridDim.y*nthreads) {
 
-        const int * rows_tile = rows ? rows + k_VKQ_0 : nullptr;
-        const int   row_own   = rows_tile ? max(rows_tile[tid], 0) : 0;
-
         // Calculate KQ tile and keep track of new maximum KQ values:
         float KQ_reg[ncols]; // KQ in registers.
 
@@ -331,7 +328,7 @@ static __global__ void flash_attn_ext_vec(
         for (int j = 0; j < ncols; ++j) {
             if constexpr (bias_indexed) {
                 const int k = k_VKQ_0 + tid;
-                const float m = head_bias.add(__half2float(maskh[j*ne11 + tid]), ic0 + j, k);
+                const float m = head_bias.add(__half2float(maskh[j*s31 + tid]), ic0 + j, k);
                 KQ_reg[j] += slope*m;
                 KQ_max_new[j] = fmaxf(KQ_max[j], KQ_reg[j] + FATTN_KQ_MAX_OFFSET);
             }

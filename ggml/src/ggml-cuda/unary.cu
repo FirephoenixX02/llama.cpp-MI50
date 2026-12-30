@@ -786,6 +786,9 @@ bool ggml_cuda_op_add_unary_mul(ggml_backend_cuda_context & ctx, ggml_tensor * a
         ggml_tensor * sig) {
     const ggml_tensor * a = add->src[0];
     const ggml_tensor * b = add->src[1];
+    if (mul_node->src[0] != unary_node && mul_node->src[1] != unary_node) {
+        return false;
+    }
     const ggml_tensor * g = mul_node->src[0] == unary_node ? mul_node->src[1] : mul_node->src[0];
     const ggml_tensor * ts[] = { a, b, g, add, unary_node, mul_node };
     for (const ggml_tensor * t : ts) {
@@ -795,6 +798,20 @@ bool ggml_cuda_op_add_unary_mul(ggml_backend_cuda_context & ctx, ggml_tensor * a
     }
     if (unary_node->src[0] != add) {
         return false;
+    }
+    auto overlaps = [](const ggml_tensor * x, const ggml_tensor * y) {
+        const char * x0 = (const char *) x->data; const char * x1 = x0 + ggml_nbytes(x);
+        const char * y0 = (const char *) y->data; const char * y1 = y0 + ggml_nbytes(y);
+        return x0 < y1 && y0 < x1;
+    };
+    auto exact_alias = [](const ggml_tensor * x, const ggml_tensor * y) {
+        return x->data == y->data && ggml_nbytes(x) == ggml_nbytes(y) &&
+               ggml_are_same_shape(x, y) && ggml_are_same_stride(x, y);
+    };
+    for (const ggml_tensor * in : { a, b, g }) {
+        if (overlaps(mul_node, in) && !exact_alias(mul_node, in)) {
+            return false;
+        }
     }
     const int64_t k = ggml_nelements(mul_node);
     const float * sx = nullptr;
@@ -808,6 +825,16 @@ bool ggml_cuda_op_add_unary_mul(ggml_backend_cuda_context & ctx, ggml_tensor * a
                 ggml_nelements(s0) != k || ggml_nelements(sig) != k || s0 == mul_node || s0->view_src == mul_node ||
                 (m0 < y1 && y0 < m1)) {
             return false;
+        }
+        const char * x0 = (const char *) s0->data; const char * x1 = x0 + ggml_nbytes(s0);
+        if (x0 < m1 && m0 < x1) {
+            return false; // the sigmoid input must stay live while the main output is written
+        }
+        for (const ggml_tensor * in : { a, b, g, s0 }) {
+            const char * i0 = (const char *) in->data; const char * i1 = i0 + ggml_nbytes(in);
+            if (y0 < i1 && i0 < y1 && !(y0 == i0 && y1 == i1)) {
+                return false;
+            }
         }
         sx = (const float *) s0->data;
         sy = (float *) sig->data;

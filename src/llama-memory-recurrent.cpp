@@ -323,6 +323,10 @@ void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id
     if ((uint32_t) seq_id_dst < size && (uint32_t) seq_id_src < size) {
         auto & tail_src = cells[seq_id_src];
         auto & tail_dst = cells[seq_id_dst];
+        // a pending rollback of the old destination must not carry over
+        if ((size_t) seq_id_dst < rs_idx.size()) {
+            rs_idx[seq_id_dst] = 0;
+        }
         if (tail_dst.tail >= 0) {
             // clear destination seq_id if it wasn't empty
             auto & cell_dst = cells[tail_dst.tail];
@@ -340,10 +344,6 @@ void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id
 
             cell_src.seq_id.insert(seq_id_dst);
             tail_dst.tail = tail_src.tail;
-            // a pending rollback of the old destination must not apply to the copied cell
-            if ((size_t) seq_id_dst < rs_idx.size()) {
-                rs_idx[seq_id_dst] = 0;
-            }
         }
     }
 }
@@ -1552,4 +1552,3 @@ int32_t llama_memory_recurrent_context::s_copy(int i) const {
     }
     return (int32_t)(idx * mem->size) + src0;
 }
-

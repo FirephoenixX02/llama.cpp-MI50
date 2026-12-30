@@ -656,10 +656,10 @@ static __device__ __forceinline__ void flash_attn_tile_load_tile_q4_0(
                     const ushort u = qs[l];
                     const int byte0 = u & 0xFF;
                     const int byte1 = u >> 8;
-                    tile[l] = ((byte0 & 0xF) - 8) * d;
-                    tile[8 + l] = ((byte1 & 0xF) - 8) * d;
-                    tile[16 + l] = ((byte0 >> 4) - 8) * d;
-                    tile[24 + l] = ((byte1 >> 4) - 8) * d;
+                    tile[2*l + 0]      = ((byte0 & 0xF) - 8) * d;
+                    tile[2*l + 1]      = ((byte1 & 0xF) - 8) * d;
+                    tile[16 + 2*l + 0] = ((byte0 >> 4) - 8) * d;
+                    tile[16 + 2*l + 1] = ((byte1 >> 4) - 8) * d;
                 }
             } else {
 #pragma unroll
@@ -1335,7 +1335,7 @@ static __global__ void flash_attn_tile(
     // uninitialized, so a garbage scale can be inf/nan and poison 0-weighted rows. Always
     // gate those loads with the oob branch; the f16 shadow path reads finite pool memory.
     // (ported from milpster/gfx906-llama-cpp 2da432a72)
-    if (ncols2 == 1 || use_sparse || v_q8_0 || v_q4_0) {
+    if (ncols2 == 1 || use_sparse || k_q8_0 || v_q8_0 || v_q4_0) {
         // Branch with out-of-bounds checks.
         int k_VKQ_0 = blockIdx.y*nbatch_fa;
         while (k_VKQ_0 <= k_VKQ_max - nbatch_fa) {
@@ -1719,8 +1719,9 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
     // Landed default keeps always-grouped. GGML_CUDA_FATTN_TILE_GQA=0 enables the ungrouped-up-to-
     // 16-token variant (ncols2 = 1 beyond the grouped cascade) for shallow-depth experiments.
     const bool nvidia = GGML_CUDA_CC_IS_NVIDIA(ggml_cuda_info().devices[ggml_cuda_get_device()].cc);
-    static const bool gcn_ungroup_prefill = GGML_CUDA_CC_IS_GCN(ggml_cuda_info().devices[ggml_cuda_get_device()].cc) &&
-        getenv("GGML_CUDA_FATTN_TILE_GQA") != nullptr;
+    static const bool gcn_ungroup_env = getenv("GGML_CUDA_FATTN_TILE_GQA") != nullptr;
+    const bool gcn_ungroup_prefill = GGML_CUDA_CC_IS_GCN(ggml_cuda_info().devices[ggml_cuda_get_device()].cc) &&
+        gcn_ungroup_env;
     // Ungrouped tile sites (ncols2 = 1) only exist for DV <= 256 with DKQ not in {192, 320}:
     // 576/320/512-DV512 have no ncols2 fallback, those stay grouped regardless.
     const bool gcn_ungroup_ok = DV <= 256 && DKQ != 320 && DKQ != 192;

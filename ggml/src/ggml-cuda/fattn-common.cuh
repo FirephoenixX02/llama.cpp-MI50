@@ -62,12 +62,13 @@ inline bool ggml_cuda_fattn_auto_native(const int device, const ggml_tensor * ds
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
 
+    const bool V_is_K_view = V->view_src && (V->view_src == K || (V->view_src == K->view_src && V->view_offs == K->view_offs));
     size_t shadow = 0;
     if (K->type != GGML_TYPE_F16 && K->type != GGML_TYPE_F32) {
-        shadow += 2 * (size_t) K->ne[1] * K->ne[2] * K->ne[0];
+        shadow += 2 * (size_t) K->ne[3] * K->ne[2] * K->ne[1] * K->ne[0];
     }
-    if (V->type != GGML_TYPE_F16 && V->type != GGML_TYPE_F32) {
-        shadow += 2 * (size_t) V->ne[1] * V->ne[2] * V->ne[0];
+    if (!V_is_K_view && V->type != GGML_TYPE_F16 && V->type != GGML_TYPE_F32) {
+        shadow += 2 * (size_t) V->ne[3] * V->ne[2] * V->ne[1] * V->ne[0];
     }
 
     ggml_cuda_set_device(device);

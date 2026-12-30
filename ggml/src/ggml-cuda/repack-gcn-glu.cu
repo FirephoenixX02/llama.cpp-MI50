@@ -764,5 +764,3 @@ void ggml_cuda_mul_mat_repacked_fused_glu(ggml_backend_cuda_context & ctx,
         wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op,
         ids_d, nullptr, nullptr, (uint32_t) ne02, expert_stride, xs_eff, dst_s1);
 }
-
-

@@ -743,7 +743,7 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_q8_0_repacked_lds_nc(
     const int      t     = grow0 >= args.start[2] ? 2 : (grow0 >= args.start[1] ? 1 : 0);
     const uint32_t row0  = grow0 - args.start[t];
     const uint32_t ne1   = args.ne1[t];
-    const bool wave_ok   = row0 < ne1; // an idle wave still joins the barriers
+    const bool wave_ok   = row0 + ROWS <= ne1; // an idle wave still joins the barriers
     const uint32_t n_blocks = ne0 >> 5;
     const uint32_t nsp = ((n_blocks & (n_blocks - 1u)) == 0u) ? (n_blocks + 1u) : n_blocks;
     const int      * qs_int  = reinterpret_cast<const int *>(args.w[t]);
@@ -844,6 +844,11 @@ static bool q8_lds_nc_wide_dispatch(const q8_multi_args & args, const uint32_t r
     static const bool disabled = getenv("GGML_CUDA_NO_Q8_NC_CHUNK") != nullptr;
     if (disabled) {
         return false;
+    }
+    for (int i = 0; i < 3; i++) {
+        if (args.start[i] != UINT32_MAX && (args.ne1[i] % 2 != 0 || args.start[i] % 2 != 0)) {
+            return false;
+        }
     }
     switch (ne11) {
         case  5: launch_q8_lds_nc_wide< 5>(args, rows, xq, ne0, x_stride, stream); break;

@@ -1229,9 +1229,10 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     // 2..16 columns (and chunked up to 128 for few-row gates or 32 for routers): each weight row
     // read once per chunk
     const int64_t f32_nc_max = (ne01 <= 16 && ne00 >= 2048) ? 128 : (ne01 <= 1024 ? 32 : 16);
-    if (!no_f32_nc && GGML_CUDA_CC_IS_GCN(cc) && src0->type == GGML_TYPE_F32 && ne11 >= 2 && ne11 <= f32_nc_max && ne00 >= 1024 &&
+    if (!no_f32_nc && GGML_CUDA_CC_IS_GCN(cc) && src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
+            ne11 >= 2 && ne11 <= f32_nc_max && ne00 >= 1024 &&
             ne00 % 4 == 0 && ne01 <= 16384 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
-            nb00 == sizeof(float) && nb10 == sizeof(float) && nb01 % 16 == 0 && nb11 % 16 == 0 && nb0 == sizeof(float) &&
+            nb00 == sizeof(float) && nb10 == sizeof(float) && nb01 % 16 == 0 && nb11 % 16 == 0 && nb0 == sizeof(float) && nb1 % sizeof(float) == 0 &&
             (uintptr_t) src0->data % 16 == 0 && (uintptr_t) src1->data % 16 == 0) {
         const float * A  = (const float *) src0->data;
         const float * x  = (const float *) src1->data;
@@ -1294,7 +1295,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         CUDA_CHECK(cudaGetLastError());
         return false;
     }
-    if (GGML_CUDA_CC_IS_GCN(cc) && src0->type == GGML_TYPE_F32 && ne11 == 1 && ne01 <= 16 && ne00 >= 2048 &&
+    if (GGML_CUDA_CC_IS_GCN(cc) && src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ne11 == 1 && ne01 <= 16 && ne00 >= 2048 &&
             ne00 % 4 == 0 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
             nb00 == sizeof(float) && nb10 == sizeof(float) && nb01 % 16 == 0 && nb0 == sizeof(float) &&
             (uintptr_t) src0->data % 16 == 0 && (uintptr_t) src1->data % 16 == 0) {
@@ -1303,7 +1304,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         CUDA_CHECK(cudaGetLastError());
         return false;
     }
-    if (GGML_CUDA_CC_IS_GCN(cc) && src0->type == GGML_TYPE_F32 && ne11 == 1 && ne01 > 16 && ne01 <= 16384 &&
+    if (GGML_CUDA_CC_IS_GCN(cc) && src0->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ne11 == 1 && ne01 > 16 && ne01 <= 16384 &&
             ne00 >= 1024 && ne00 % 4 == 0 && ne02 == 1 && ne03 == 1 && ne12 == 1 && ne13 == 1 &&
             nb00 == sizeof(float) && nb10 == sizeof(float) && nb01 % 16 == 0 && nb0 == sizeof(float) &&
             (uintptr_t) src0->data % 16 == 0 && (uintptr_t) src1->data % 16 == 0 &&

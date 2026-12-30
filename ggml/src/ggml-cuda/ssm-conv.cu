@@ -485,7 +485,7 @@ static const ggml_tensor * conv_step_concat_of(const ggml_cgraph * cgraph, const
         if (ggml_is_empty(n) || ggml_cuda_is_view_or_noop_public(n)) {
             continue;
         }
-        if (conv_step_root(n) == cache) {
+        if (conv_step_root(n) == cache || conv_step_root(n) == gr) {
             return nullptr;
         }
         if (n->view_src == nullptr && n->data != nullptr) {
@@ -640,6 +640,47 @@ int ggml_cuda_try_conv_step_fusion(ggml_backend_cuda_context & ctx, const ggml_c
     if (last == i) {
         // nothing beyond the concat is consumed: launching would leave the walk to re-run the stock
         // concat over an elided gather; run everything stock instead
+        return -1;
+    }
+
+    // The kernel writes cat, the state-tail copies and silu in one launch, without a barrier
+    // between its reads and writes: outputs must not overlap each other or the inputs it reads.
+    const ggml_tensor * x   = cat->src[1];
+    const ggml_tensor * s0  = cat->src[0];
+    const ggml_tensor * y_t = a.y != nullptr ? cgraph->nodes[last] : nullptr;
+    const ggml_tensor * cache_t = elide ? gr->src[0] : nullptr;
+    const ggml_tensor * ids_t   = elide ? gr->src[1] : nullptr;
+    auto ovl = [](const char * a0, const char * a1, const char * b0, const char * b1) {
+        return a0 < b1 && b0 < a1;
+    };
+    auto ovl_t = [&](const char * a0, const char * a1, const ggml_tensor * t) {
+        const char * b0 = (const char *) t->data;
+        return t->data != nullptr && ovl(a0, a1, b0, b0 + ggml_nbytes(t));
+    };
+    const char * c0 = (const char *) cat->data;
+    const char * c1 = c0 + ggml_nbytes(cat);
+    bool mem_ok = !ovl_t(c0, c1, x) && !ovl_t(c0, c1, cache_t ? cache_t : s0) && !ovl_t(c0, c1, ids_t ? ids_t : x);
+    if (y_t != nullptr) {
+        const char * y0 = (const char *) a.y;
+        const char * y1 = y0 + ggml_nbytes(y_t);
+        mem_ok = mem_ok && !ovl(c0, c1, y0, y1) && !ovl_t(y0, y1, x) &&
+            !ovl_t(y0, y1, cache_t ? cache_t : s0) && !ovl_t(y0, y1, ids_t ? ids_t : x);
+    }
+    for (int j = 0; j < a.n_cpy && mem_ok; ++j) {
+        const char * d0 = (const char *) a.cpy[j].dst;
+        const char * d1 = d0 + (size_t) (a.n_seqs - 1) * a.cpy[j].dst_nb1 + (size_t) 3 * a.C * sizeof(float);
+        mem_ok = !ovl(d0, d1, c0, c1) && !ovl_t(d0, d1, x) && !ovl_t(d0, d1, s0) && !ovl_t(d0, d1, ids_t);
+        if (y_t != nullptr) {
+            const char * y0 = (const char *) a.y;
+            mem_ok = mem_ok && !ovl(d0, d1, y0, y0 + ggml_nbytes(y_t));
+        }
+        for (int k = 0; k < j && mem_ok; ++k) {
+            const char * e0 = (const char *) a.cpy[k].dst;
+            const char * e1 = e0 + (size_t) (a.n_seqs - 1) * a.cpy[k].dst_nb1 + (size_t) 3 * a.C * sizeof(float);
+            mem_ok = !ovl(d0, d1, e0, e1);
+        }
+    }
+    if (!mem_ok) {
         return -1;
     }
     const int nt = 256;

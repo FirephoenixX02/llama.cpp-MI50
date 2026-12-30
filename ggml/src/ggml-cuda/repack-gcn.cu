@@ -1189,9 +1189,10 @@ void ggml_cuda_mul_mat_id_repacked(ggml_backend_cuda_context & ctx,
             rc.n_tokens == n_tokens && rc.n_used == n_expert_used && rc.ne02 == ne02 && rc.si1 == si1;
         // ids_src1[a] = it*sis1 + slot % ne11 (contiguous src1: sis1 == ne11),
         // ids_dst[a] = it*n_used + slot, so ne11 == n_used reuses ids_dst
+        const bool same_src = rc.ne11 == src1->ne[1] && rc.sis1 == sis1;
         const bool src1_is_dst = src1->ne[1] == n_expert_used && sis1 == n_expert_used;
-        if (route_hit && (rc.ne11 == src1->ne[1] || src1_is_dst)) {
-            p_ids_src1    = rc.ne11 == src1->ne[1] ? rc.ids_src1 : rc.ids_dst;
+        if (route_hit && (same_src || src1_is_dst)) {
+            p_ids_src1    = same_src ? rc.ids_src1 : rc.ids_dst;
             p_ids_dst     = rc.ids_dst;
             p_bounds      = rc.bounds;
             p_tile_off    = rc.tile_off;
@@ -1213,6 +1214,7 @@ void ggml_cuda_mul_mat_id_repacked(ggml_backend_cuda_context & ctx,
                 rc.ne02     = ne02;
                 rc.si1      = si1;
                 rc.ne11     = src1->ne[1];
+                rc.sis1     = sis1;
                 p_ids_src1    = rc.ids_src1;
                 p_ids_dst     = rc.ids_dst;
                 p_bounds      = rc.bounds;
@@ -1494,4 +1496,3 @@ bool ggml_cuda_repack_q8_multi_ok(const ggml_tensor * mm) {
         x->ne[1] >= 1 && x->ne[1] <= 16 && x->ne[2] == 1 && x->ne[3] == 1 && x->nb[0] == sizeof(float) &&
         (x->ne[1] == 1 || ggml_is_contiguous(x)) && ggml_is_contiguous(mm);
 }
-

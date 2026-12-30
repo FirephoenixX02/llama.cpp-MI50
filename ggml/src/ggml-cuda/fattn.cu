@@ -924,7 +924,9 @@ static bool ggml_cuda_fattn_tile_q8_0_native(const int device, const ggml_tensor
         return false; // the native loaders do not apply an indexed bias
     }
     if (!(K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_Q8_0 && GGML_CUDA_CC_IS_GCN(cc) &&
-            K->ne[0] == V->ne[0] && K->ne[0] <= 256 && K->ne[0] % 32 == 0)) {
+            K->ne[0] == V->ne[0] && K->ne[0] <= 256 && K->ne[0] % 32 == 0 &&
+            K->nb[1] % sizeof(block_q8_0) == 0 && K->nb[2] % sizeof(block_q8_0) == 0 && K->nb[3] % sizeof(block_q8_0) == 0 &&
+            V->nb[1] % sizeof(block_q8_0) == 0 && V->nb[2] % sizeof(block_q8_0) == 0 && V->nb[3] % sizeof(block_q8_0) == 0)) {
         return false;
     }
     const uint32_t cfg = ggml_cuda_fattn_tile_get_config_amd_impl(GGML_TYPE_F16, GGML_TYPE_F16, K->ne[0], V->ne[0], K->ne[0] <= 128 ? 64 : 32);
@@ -942,7 +944,8 @@ static bool ggml_cuda_fattn_tile_v_q8_0_native(const int device, const ggml_tens
         return false; // the native loaders do not apply an indexed bias
     }
     if (!(K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_Q8_0 && GGML_CUDA_CC_IS_GCN(cc) &&
-            K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0)) {
+            K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0 &&
+            V->nb[1] % sizeof(block_q8_0) == 0 && V->nb[2] % sizeof(block_q8_0) == 0 && V->nb[3] % sizeof(block_q8_0) == 0)) {
         return false;
     }
     const uint32_t cfg = ggml_cuda_fattn_tile_get_config_amd_impl(GGML_TYPE_F16, GGML_TYPE_F16, K->ne[0], V->ne[0], K->ne[0] <= 128 ? 64 : 32);
@@ -961,7 +964,8 @@ static bool ggml_cuda_fattn_tile_q8_0_q4_0_native(const int device, const ggml_t
     }
     if (!(K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_Q4_0 && GGML_CUDA_CC_IS_GCN(cc) &&
             K->ne[0] == V->ne[0] && V->ne[0] <= 256 && V->ne[0] % 32 == 0 &&
-            V->nb[1] % sizeof(block_q4_0) == 0)) {
+            K->nb[1] % sizeof(block_q8_0) == 0 && K->nb[2] % sizeof(block_q8_0) == 0 && K->nb[3] % sizeof(block_q8_0) == 0 &&
+            V->nb[1] % sizeof(block_q4_0) == 0 && V->nb[2] % sizeof(block_q4_0) == 0 && V->nb[3] % sizeof(block_q4_0) == 0)) {
         return false;
     }
     const uint32_t cfg = ggml_cuda_fattn_tile_get_config_amd_impl(GGML_TYPE_F16, GGML_TYPE_F16, K->ne[0], V->ne[0], K->ne[0] <= 128 ? 64 : 32);

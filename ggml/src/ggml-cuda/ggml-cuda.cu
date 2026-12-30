@@ -1036,7 +1036,6 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
         CUDA_CHECK(cudaEventDestroy(copy_event));
     }
     repack_rc.retired.push_back(repack_rc.route_buf);
-    repack_rc.retired.push_back(repack_rc.xq);
     for (auto & e : repack_rc.xqc) {
         repack_rc.retired.push_back(e.buf);
     }
@@ -2636,6 +2635,30 @@ static std::vector<ggml_cuda_graph_cluster> ggml_cuda_graph_get_clusters(cudaGra
 }
 #endif // USE_CUDA_GRAPH_CLUSTER_CHECK
 
+#if defined(GGML_USE_HIP)
+static std::vector<const void *> ggml_cuda_graph_kernel_funcs(cudaGraph_t cuda_graph) {
+    size_t n_nodes = 0;
+    CUDA_CHECK(hipGraphGetNodes(cuda_graph, nullptr, &n_nodes));
+    std::vector<hipGraphNode_t> nodes(n_nodes);
+    if (n_nodes > 0) {
+        CUDA_CHECK(hipGraphGetNodes(cuda_graph, nodes.data(), &n_nodes));
+    }
+    std::vector<const void *> funcs;
+    funcs.reserve(n_nodes);
+    for (size_t i = 0; i < n_nodes; ++i) {
+        hipGraphNodeType type;
+        CUDA_CHECK(hipGraphNodeGetType(nodes[i], &type));
+        if (type != hipGraphNodeTypeKernel) {
+            continue;
+        }
+        hipKernelNodeParams p;
+        CUDA_CHECK(hipGraphKernelNodeGetParams(nodes[i], &p));
+        funcs.push_back(p.func);
+    }
+    return funcs;
+}
+#endif // defined(GGML_USE_HIP)
+
 static void ggml_cuda_graph_update_executable(ggml_cuda_graph * graph, size_t idx, cudaGraph_t cuda_graph, int device) {
     ggml_cuda_graph_instance & instance = graph->instances[idx];
 #ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
@@ -2662,32 +2685,12 @@ static void ggml_cuda_graph_update_executable(ggml_cuda_graph * graph, size_t id
     // Pointer-only updates with an unchanged function set are safe and much
     // cheaper than re-instantiating, so compare the captured kernel functions
     // against the previous capture and only re-instantiate on a change.
-    bool funcs_changed = false;
-    {
-        size_t n_nodes = 0;
-        CUDA_CHECK(hipGraphGetNodes(cuda_graph, nullptr, &n_nodes));
-        std::vector<hipGraphNode_t> nodes(n_nodes);
-        if (n_nodes > 0) {
-            CUDA_CHECK(hipGraphGetNodes(cuda_graph, nodes.data(), &n_nodes));
-        }
-        std::vector<const void *> funcs;
-        funcs.reserve(n_nodes);
-        for (size_t i = 0; i < n_nodes; ++i) {
-            hipGraphNodeType type;
-            CUDA_CHECK(hipGraphNodeGetType(nodes[i], &type));
-            if (type != hipGraphNodeTypeKernel) {
-                continue;
-            }
-            hipKernelNodeParams p;
-            CUDA_CHECK(hipGraphKernelNodeGetParams(nodes[i], &p));
-            funcs.push_back(p.func);
-        }
-        if (graph->kernel_funcs.size() <= idx) {
-            graph->kernel_funcs.resize(idx + 1);
-        }
-        funcs_changed = funcs != graph->kernel_funcs[idx];
-        graph->kernel_funcs[idx] = std::move(funcs);
+    if (graph->kernel_funcs.size() <= idx) {
+        graph->kernel_funcs.resize(idx + 1);
     }
+    std::vector<const void *> funcs = ggml_cuda_graph_kernel_funcs(cuda_graph);
+    const bool funcs_changed = funcs != graph->kernel_funcs[idx];
+    graph->kernel_funcs[idx] = std::move(funcs);
     if (funcs_changed) {
         GGML_LOG_DEBUG("%s: HIP: kernel set changed, re-instantiating graph exec\n", __func__);
         CUDA_CHECK(cudaGraphExecDestroy(instance.handle));
@@ -2753,6 +2756,12 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
         GGML_ASSERT(idx == graph->instances.size());
         graph->instances.emplace_back();
         CUDA_CHECK(cudaGraphInstantiate(&graph->instances[idx].handle, cuda_graph, nullptr, nullptr, 0));
+#if defined(GGML_USE_HIP)
+        if (graph->kernel_funcs.size() <= idx) {
+            graph->kernel_funcs.resize(idx + 1);
+        }
+        graph->kernel_funcs[idx] = ggml_cuda_graph_kernel_funcs(cuda_graph);
+#endif // defined(GGML_USE_HIP)
 #ifdef USE_CUDA_GRAPH_CLUSTER_CHECK
         graph->instances[idx].clusters = ggml_cuda_graph_get_clusters(cuda_graph, cuda_ctx->device);
 #endif // USE_CUDA_GRAPH_CLUSTER_CHECK
@@ -3009,6 +3018,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 }
 
                 if (nodes_to_skip != 0) {
+                    // the fused kernel may have quantized an input whose memory aliases an output
+                    ggml_cuda_repack_xq_invalidate(*cuda_ctx, node, cgraph->nodes[i + nodes_to_skip]);
                     for (int j = 1; j <= nodes_to_skip; ++j) {
                         ggml_cuda_repack_xq_invalidate(*cuda_ctx, cgraph->nodes[i + j], cgraph->nodes[i + nodes_to_skip]);
                     }
@@ -3039,6 +3050,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 #endif  // NDEBUG
 
                 bool ok;
+#if defined(GGML_USE_HIP)
                 if (gfxprof::enabled()) {
                     ggml_cuda_set_device(cuda_ctx->device);
                     hipStream_t s = cuda_ctx->stream();
@@ -3055,10 +3067,15 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 } else {
                     ok = ggml_cuda_compute_forward(*cuda_ctx, node);
                 }
+#else
+                ok = ggml_cuda_compute_forward(*cuda_ctx, node);
+#endif
                 if (!ok) {
                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
                 }
                 GGML_ASSERT(ok);
+                // drop cached quantizations of an input that the output just overwrote
+                ggml_cuda_repack_xq_invalidate(*cuda_ctx, node);
 
                 if (!is_concurrent_event_active) {
                     try_launch_concurrent_event(node);
@@ -3077,6 +3094,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 CUDA_CHECK(cudaGraphExecDestroy(graph->instances[i]));
             }
             graph->instances.resize(n_chunks);
+#if defined(GGML_USE_HIP)
+            if (graph->kernel_funcs.size() > n_chunks) {
+                graph->kernel_funcs.resize(n_chunks);
+            }
+#endif // defined(GGML_USE_HIP)
             graph_evaluated_or_captured = true; // CUDA graph has been captured
 
             std::lock_guard<std::mutex> lock(ggml_cuda_lock);
@@ -3811,17 +3833,18 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_device_get_host_buffer_type(
 static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
 
-    // GCN-repacked weights support exactly one op shape: MUL_MAT as
-    // src0, 2D quantized weight, f32 src1/dst (3D/4D src1 broadcasts the
-    // weight per slice). Anything else must be refused so the model
-    // loader never places a weight here that the graph would touch some
-    // other way. NOTE: a rejection here after placement is fatal at
-    // schedule time (the weight cannot be copied out), so this gate and
-    // the dispatch in repack-gcn.cu must accept the same set.
+    // GCN-repacked weights support MUL_MAT / MUL_MAT_ID with the weight
+    // as src0 and f32 src1/dst (MUL_MAT 3D/4D src1 broadcasts the weight
+    // per slice). Anything else must be refused so the model loader never
+    // places a weight here that the graph would touch some other way.
+    // NOTE: a rejection here after placement is fatal at schedule time
+    // (the weight cannot be copied out), so this gate and the dispatch in
+    // repack-gcn.cu must accept the same set.
     for (int i = 0; i < GGML_MAX_SRC; i++) {
         if (op->src[i] && op->src[i]->buffer && ggml_backend_buft_is_cuda_repack(op->src[i]->buffer->buft)) {
-            if (op->op != GGML_OP_MUL_MAT || i != 0 ||
+            if ((op->op != GGML_OP_MUL_MAT && op->op != GGML_OP_MUL_MAT_ID) || i != 0 ||
                 !ggml_cuda_repack_tensor_supported(op->src[0]) ||
+                (op->op == GGML_OP_MUL_MAT_ID && (ggml_n_dims(op->src[0]) != 3 || op->src[0]->type == GGML_TYPE_BF16)) ||
                 op->src[1]->type != GGML_TYPE_F32 || op->type != GGML_TYPE_F32) {
                 return false;
             }

@@ -44,27 +44,31 @@ static __global__ void add_id_kernel_vec4(
         const int ne0,
         const int ne01,
         const int64_t ne2,
-        const int s0_stride,
-        const int s0_stride2,
-        const int s1_stride,
-        const int s2_stride
+        const int64_t s0_stride,
+        const int64_t s0_stride2,
+        const int64_t s1_stride,
+        const int64_t s2_stride
     ) {
-    const int i1 = blockIdx.x;
+    const int64_t i1 = blockIdx.x;
 
     // gridDim.y is capped at 65535, blocks stride over larger ne2
     for (int64_t i2 = blockIdx.y; i2 < ne2; i2 += gridDim.y) {
-        const int i11 = src2[i1 + i2 * s2_stride];
+        const int64_t i11 = src2[i1 + i2 * s2_stride];
 
-        const int src0_offset = i1 * s0_stride + i2 * s0_stride2;
-        const int src1_offset = i11 * s1_stride;
-        const int dst_offset = i1 * ne0 + i2 * ne01 * ne0;
-
+        const int64_t src0_offset = i1 * s0_stride + i2 * s0_stride2;
+        const int64_t dst_offset  = i1 * ne0 + i2 * (int64_t) ne01 * ne0;
         const float4 * __restrict__ src0_vec = reinterpret_cast<const float4 *>(src0 + src0_offset);
-        const float4 * __restrict__ src1_vec = reinterpret_cast<const float4 *>(src1 + src1_offset);
         float4 * __restrict__ dst_vec = reinterpret_cast<float4 *>(dst + dst_offset);
-
         const int ne0_vec = ne0 >> 2;
 
+        if (i11 < 0) {
+            for (int i0 = threadIdx.x; i0 < ne0_vec; i0 += blockDim.x) {
+                dst_vec[i0] = src0_vec[i0];
+            }
+            continue;
+        }
+
+        const float4 * __restrict__ src1_vec = reinterpret_cast<const float4 *>(src1 + i11 * s1_stride);
         for (int i0 = threadIdx.x; i0 < ne0_vec; i0 += blockDim.x) {
             const float4 a = src0_vec[i0];
             const float4 b = src1_vec[i0];
@@ -81,21 +85,28 @@ static __global__ void add_id_kernel_contiguous(
         const int ne0,
         const int ne01,
         const int64_t ne2,
-        const int s0_stride,
-        const int s0_stride2,
-        const int s1_stride,
-        const int s2_stride
+        const int64_t s0_stride,
+        const int64_t s0_stride2,
+        const int64_t s1_stride,
+        const int64_t s2_stride
     ) {
-    const int i1 = blockIdx.x;
+    const int64_t i1 = blockIdx.x;
 
     // gridDim.y is capped at 65535, blocks stride over larger ne2
     for (int64_t i2 = blockIdx.y; i2 < ne2; i2 += gridDim.y) {
-        const int i11 = src2[i1 + i2 * s2_stride];
+        const int64_t i11 = src2[i1 + i2 * s2_stride];
 
         const float * __restrict__ src0_row = src0 + i1 * s0_stride + i2 * s0_stride2;
-        const float * __restrict__ src1_row = src1 + i11 * s1_stride;
-        float * __restrict__ dst_row = dst + i1 * ne0 + i2 * ne01 * ne0;
+        float * __restrict__ dst_row = dst + i1 * ne0 + i2 * (int64_t) ne01 * ne0;
 
+        if (i11 < 0) {
+            for (int i0 = threadIdx.x; i0 < ne0; i0 += blockDim.x) {
+                dst_row[i0] = src0_row[i0];
+            }
+            continue;
+        }
+
+        const float * __restrict__ src1_row = src1 + i11 * s1_stride;
         for (int i0 = threadIdx.x; i0 < ne0; i0 += blockDim.x) {
             dst_row[i0] = src0_row[i0] + src1_row[i0];
         }
@@ -132,7 +143,7 @@ void ggml_cuda_op_add_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
                             ((uintptr_t)src1_d % 16 == 0) &&
                             ((uintptr_t)dst_d  % 16 == 0);
 
-    const bool can_vectorize = is_contiguous && is_aligned && (ne00 % 4 == 0) && (ne00 <= INT_MAX);
+    const bool can_vectorize = is_contiguous && is_aligned && (ne00 % 4 == 0) && (ne00 <= INT_MAX) && (ne01 <= INT_MAX);
 
     const dim3 blocks(ne01, std::min(ne02, (int64_t)65535)); // n_experts_used, n_tokens
 
@@ -143,22 +154,22 @@ void ggml_cuda_op_add_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             (int)ne00,
             (int)ne01,
             ne2,
-            (int)(nb01 / sizeof(float)),
-            (int)(nb02 / sizeof(float)),
-            (int)(nb11 / sizeof(float)),
-            (int)(nb21 / sizeof(int32_t))
+            (int64_t)(nb01 / sizeof(float)),
+            (int64_t)(nb02 / sizeof(float)),
+            (int64_t)(nb11 / sizeof(float)),
+            (int64_t)(nb21 / sizeof(int32_t))
         );
-    } else if (is_contiguous && ne00 <= INT_MAX) {
+    } else if (is_contiguous && ne00 <= INT_MAX && ne01 <= INT_MAX) {
         const int threads = std::min((int)ne00, 768);
         add_id_kernel_contiguous<<<blocks, threads, 0, stream>>>(
             src0_d, src1_d, src2_d, dst_d,
             (int)ne00,
             (int)ne01,
             ne2,
-            (int)(nb01 / sizeof(float)),
-            (int)(nb02 / sizeof(float)),
-            (int)(nb11 / sizeof(float)),
-            (int)(nb21 / sizeof(int32_t))
+            (int64_t)(nb01 / sizeof(float)),
+            (int64_t)(nb02 / sizeof(float)),
+            (int64_t)(nb11 / sizeof(float)),
+            (int64_t)(nb21 / sizeof(int32_t))
         );
     } else {
         const int threads = std::min((int)ne00, 768);

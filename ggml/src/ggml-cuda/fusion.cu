@@ -456,6 +456,14 @@ static bool ggml_cuda_should_fuse_rms_norm_mul_rope(const ggml_tensor * rms_norm
         return false;
     }
 
+    // the fused kernel takes int32 element strides
+    for (const ggml_tensor * t : std::initializer_list<const ggml_tensor *>{ rms_norm->src[0], mul_src, rope }) {
+        const size_t elem_size = ggml_type_size(t->type);
+        if (t->nb[1] / elem_size > INT32_MAX || t->nb[2] / elem_size > INT32_MAX || t->nb[3] / elem_size > INT32_MAX) {
+            return false;
+        }
+    }
+
     // ggml_rope_set_offset is not yet supported in the fused kernel
     const int n_offs = ((const int32_t *) rope->op_params)[15];
     if (n_offs != 0) {
@@ -1962,8 +1970,8 @@ static int ggml_cuda_try_fuse_gdn_prologue(ggml_backend_cuda_context * cuda_ctx,
         return 0;
     }
 
-    for (const ggml_tensor * src : { q, k, alpha, dt, a, beta }) {
-        if (ggml_cuda_tensors_overlap(gdn, src)) {
+    for (const ggml_tensor * src : std::initializer_list<const ggml_tensor *>{ q, k, v, alpha, dt, a, beta, gdn->src[5], gdn->src[6], gdn->src[7], gdn->src[8] }) {
+        if (src != nullptr && ggml_cuda_tensors_overlap(gdn, src)) {
             return 0;
         }
     }
@@ -2975,13 +2983,69 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
             n++;
         }
         if (n >= 2) {
-            ggml_cuda_mul_mat_repacked_multi(*cuda_ctx, cgraph->nodes + i, n);
-            return n - 1;
+            auto overlap = [](const ggml_tensor * a, const ggml_tensor * b) {
+                const size_t as = a->buffer ? ggml_backend_buft_get_alloc_size(a->buffer->buft, a) : ggml_nbytes(a);
+                const size_t bs = b->buffer ? ggml_backend_buft_get_alloc_size(b->buffer->buft, b) : ggml_nbytes(b);
+                const char * a0 = (const char *) a->data; const char * a1 = a0 + as;
+                const char * b0 = (const char *) b->data; const char * b1 = b0 + bs;
+                return a0 < b1 && b0 < a1;
+            };
+            bool mem_ok = true;
+            for (int a = 0; a < n && mem_ok; ++a) {
+                const ggml_tensor * out = cgraph->nodes[i + a];
+                for (int b = 0; b < n; ++b) {
+                    if (overlap(out, cgraph->nodes[i + b]->src[0])) {
+                        mem_ok = false; // the kernel reads the weights while writing all outputs
+                    }
+                }
+                for (int b = 0; b < a; ++b) {
+                    if (overlap(out, cgraph->nodes[i + b])) {
+                        mem_ok = false;
+                    }
+                }
+            }
+            if (mem_ok) {
+                ggml_cuda_mul_mat_repacked_multi(*cuda_ctx, cgraph->nodes + i, n);
+                return n - 1;
+            }
         }
     }
 
-    if (const int n = ggml_cuda_try_fuse_f32_multi(cuda_ctx, cgraph, i)) {
-        return n;
+    if (ggml_cuda_f32_multi_ok(node)) {
+        int n = 1;
+        while (n < 3 && i + n < cgraph->n_nodes && ggml_cuda_f32_multi_ok(cgraph->nodes[i + n]) &&
+                cgraph->nodes[i + n]->src[1] == node->src[1] && (cgraph->nodes[i + n]->flags & GGML_TENSOR_FLAG_COMPUTE)) {
+            n++;
+        }
+        if (n >= 2) {
+            auto overlap = [](const ggml_tensor * a, const ggml_tensor * b) {
+                const size_t as = a->buffer ? ggml_backend_buft_get_alloc_size(a->buffer->buft, a) : ggml_nbytes(a);
+                const size_t bs = b->buffer ? ggml_backend_buft_get_alloc_size(b->buffer->buft, b) : ggml_nbytes(b);
+                const char * a0 = (const char *) a->data; const char * a1 = a0 + as;
+                const char * b0 = (const char *) b->data; const char * b1 = b0 + bs;
+                return a0 < b1 && b0 < a1;
+            };
+            bool mem_ok = true;
+            for (int a = 0; a < n && mem_ok; ++a) {
+                const ggml_tensor * out = cgraph->nodes[i + a];
+                for (int b = 0; b < n; ++b) {
+                    if (overlap(out, cgraph->nodes[i + b]->src[0]) || overlap(out, node->src[1])) {
+                        mem_ok = false; // the kernel reads weights and x while writing all outputs
+                    }
+                }
+                for (int b = 0; b < a; ++b) {
+                    if (overlap(out, cgraph->nodes[i + b])) {
+                        mem_ok = false;
+                    }
+                }
+            }
+            if (mem_ok) {
+                const int nn = ggml_cuda_try_fuse_f32_multi(cuda_ctx, cgraph, i);
+                if (nn != 0) {
+                    return nn;
+                }
+            }
+        }
     }
 
     return 0;

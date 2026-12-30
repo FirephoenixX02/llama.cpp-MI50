@@ -509,9 +509,9 @@ __global__ void topk_moe_rank_cuda(const float * logits, float * weights, int32_
     // softmax over the k winners (== full softmax renormalised over the top k), one wave
     if (t < 64) {
         const float x = t < n_expert_used ? chosen[t] : -INFINITY;
-        const float m = warp_reduce_max(x);
+        const float m = warp_reduce_max<64>(x);
         const float e = t < n_expert_used ? (x == m ? 1.0f : expf(x - m)) : 0.0f; // all -inf rows stay finite
-        const float s = warp_reduce_sum(e);
+        const float s = warp_reduce_sum<64>(e);
         if (t < n_expert_used) {
             weights[t] = e / s * scale_val;
         }
@@ -524,12 +524,13 @@ static bool topk_moe_rank_applicable(ggml_backend_cuda_context & ctx, const int 
     static const bool disabled = getenv("GGML_CUDA_NO_TOPK_RANK") != nullptr;
     const int cc = ggml_cuda_info().devices[ctx.device].cc;
     if (disabled || !GGML_CUDA_CC_IS_GCN(cc) || has_bias || config.use_sigmoid || config.use_sqrt_softplus ||
-            n_expert_used > 64 || (n_expert != 256 && n_expert != 512)) {
+            config.n_groups > 0 || n_expert_used > 64 || (n_expert != 256 && n_expert != 512)) {
         return false;
     }
     if (config.with_norm) {
-        // the top k of n hold at least k/n of the softmax mass, so the clamp cannot bind
-        return clamp_val <= (float) n_expert_used / (float) n_expert;
+        // the top k of n hold at least k/n of the softmax mass, so the clamp cannot bind.
+        // an additive denominator bias changes the renormalisation, which the rank kernel does not apply.
+        return config.norm_bias == 0.0f && clamp_val <= (float) n_expert_used / (float) n_expert;
     }
     return config.delayed_softmax;
 #else

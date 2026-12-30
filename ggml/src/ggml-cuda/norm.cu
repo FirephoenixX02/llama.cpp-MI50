@@ -983,18 +983,29 @@ bool ggml_cuda_op_rms_norm_scale2(ggml_backend_cuda_context & ctx, ggml_tensor *
     const ggml_tensor * x0 = n0->src[0];
     const ggml_tensor * x1 = n1->src[0];
     if (x0->type != GGML_TYPE_F32 || x1->type != GGML_TYPE_F32 || sc0->type != GGML_TYPE_F32 || sc1->type != GGML_TYPE_F32 ||
+            n0->type != GGML_TYPE_F32 || n1->type != GGML_TYPE_F32 ||
             !ggml_is_contiguous(sc0) || !ggml_is_contiguous(sc1) || !ggml_are_same_shape(x0, x1) ||
-            !ggml_are_same_shape(sc0, sc1) || x0->nb[0] != sizeof(float) ||
+            !ggml_are_same_shape(x0, n0) || !ggml_are_same_shape(x1, n1) ||
+            !ggml_are_same_shape(sc0, n0) || !ggml_are_same_shape(sc1, n1) || !ggml_are_same_shape(sc0, sc1) ||
+            x0->nb[0] != sizeof(float) || x1->nb[0] != sizeof(float) ||
             x0->nb[1] != x1->nb[1] || x0->nb[2] != x1->nb[2] || x0->nb[3] != x1->nb[3] ||
             sc0->src[0] != n0 || sc1->src[0] != n1 ||
             memcmp(n0->op_params, n1->op_params, sizeof(float)) != 0 || memcmp(sc0->op_params, sc1->op_params, 2 * sizeof(float)) != 0) {
         return false;
     }
-    // the second pair must not read the first pair's output, and the outputs must not overlap
-    const char * a0 = (const char *) sc0->data; const char * a1 = a0 + ggml_nbytes(sc0);
-    const char * b0 = (const char *) sc1->data; const char * b1 = b0 + ggml_nbytes(sc1);
-    const char * r0 = (const char *) x1->data;  const char * r1 = r0 + ggml_nbytes(x1);
-    if ((a0 < b1 && b0 < a1) || (a0 < r1 && r0 < a1)) {
+    auto overlaps = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const char * a0 = (const char *) a->data; const char * a1 = a0 + ggml_nbytes(a);
+        const char * b0 = (const char *) b->data; const char * b1 = b0 + ggml_nbytes(b);
+        return a0 < b1 && b0 < a1;
+    };
+    auto exact_alias = [](const ggml_tensor * a, const ggml_tensor * b) {
+        return a->data == b->data && ggml_nbytes(a) == ggml_nbytes(b) &&
+               ggml_are_same_shape(a, b) && ggml_are_same_stride(a, b);
+    };
+    if (overlaps(sc0, sc1) ||
+            (overlaps(sc0, x0) && !exact_alias(sc0, x0)) ||
+            (overlaps(sc1, x1) && !exact_alias(sc1, x1)) ||
+            overlaps(sc0, x1) || overlaps(sc1, x0)) {
         return false;
     }
     float eps, sv;
@@ -1178,16 +1189,15 @@ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * 
 // residual ADD -> RMS_NORM -> MUL fusion below (emits the q8_1 copy for a repacked consumer).
 static __device__ __forceinline__ void rms_emit_q8_1(block_q8_1 * yq, const int64_t idx, const float v) {
     float amax = fabsf(v);
-    float sum  = v;
     amax = warp_reduce_max<QK8_1>(amax);
-    sum  = warp_reduce_sum<QK8_1>(sum);
     const float  d = amax / 127.0f;
     const int8_t q = amax == 0.0f ? 0 : roundf(v / d);
+    const int sum = warp_reduce_sum<QK8_1, true>((int) q);
     const int64_t ib  = idx / QK8_1;
     const int     iqs = idx % QK8_1;
     yq[ib].qs[iqs] = q;
     if (iqs == 0) {
-        yq[ib].ds = make_half2(d, sum);
+        yq[ib].ds = make_half2(d, d * sum);
     }
 }
 
@@ -1230,6 +1240,9 @@ bool ggml_cuda_op_add_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tenso
         ggml_tensor * mul_tensor, void * yq) {
     const ggml_tensor * a = add->src[0];
     const ggml_tensor * b = add->src[1];
+    if (mul_tensor->src[0] != norm && mul_tensor->src[1] != norm) {
+        return false;
+    }
     const ggml_tensor * w = mul_tensor->src[0] == norm ? mul_tensor->src[1] : mul_tensor->src[0];
     const int64_t ncols = add->ne[0];
     const int64_t nrows = ggml_nrows(add);
@@ -1238,7 +1251,7 @@ bool ggml_cuda_op_add_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tenso
             !ggml_are_same_shape(a, b) || !ggml_are_same_shape(a, add) || !ggml_are_same_shape(add, mul_tensor) ||
             !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || !ggml_is_contiguous(add) ||
             !ggml_is_contiguous(mul_tensor) || !ggml_is_contiguous(w) || ggml_nelements(w) != ncols ||
-            norm->src[0] != add || ncols < 1024 || (yq != nullptr && ncols % QK8_1 != 0)) {
+            norm->src[0] != add || ncols < 1024 || ncols > INT_MAX || nrows > INT_MAX || (yq != nullptr && ncols % QK8_1 != 0)) {
         return false;
     }
     // outputs may equal an input exactly (in place) but must not partially overlap one
@@ -1255,8 +1268,9 @@ bool ggml_cuda_op_add_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tenso
     }
     const char * s0 = (const char *) add->data;        const char * s1 = s0 + ggml_nbytes(add);
     const char * d0 = (const char *) mul_tensor->data; const char * d1 = d0 + ggml_nbytes(mul_tensor);
-    if (s0 < d1 && d0 < s1) {
-        return false; // sum and dst both live after the kernel
+    const char * w0 = (const char *) w->data;          const char * w1 = w0 + ggml_nbytes(w);
+    if ((s0 < d1 && d0 < s1) || (s0 < w1 && w0 < s1)) {
+        return false; // sum and dst both live after the kernel; sum must not overwrite its mul weight
     }
     float eps;
     memcpy(&eps, norm->op_params, sizeof(float));
