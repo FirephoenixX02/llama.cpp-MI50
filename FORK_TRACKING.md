@@ -16,7 +16,7 @@
 | **Commits ahead of base** | 138 on `HEAD` (`git rev-list --count fd36a77cf9..HEAD`) |
 | **Last doc update** | 2026-12-29 |
 | **Upstream `origin/master`** | `fd36a77cf9` (2026-12-27) |
-| **Latest benchmark base** | `18e1bd7e51` (2026-12-20, README table) - branch was rebased onto `fd36a77cf9` after that run and not re-benched |
+| **Latest benchmark base** | `fd36a77cf9` (2026-12-30, README single-stream table) |
 | **Backup** | `backup/mi50-pre-rebase-20261227` at `5758ad7bc9`; older pre-rebase backups retained locally |
 | **Donors** | `furnace/gfx906-perf` (`fc353a5ac`, `4f30c1bda`), `milpster/gfx906-llama-cpp`, `mx-llama.cpp`, `mi50-lab` (see commit bodies and [Links & References](#links--references)) |
 
@@ -353,24 +353,26 @@ current shape.
 ## Benchmarks
 
 Numbers below are from README, measured on one Radeon Pro VII, ROCm 7.2.4, `llama-bench -m <model>`
-default flags, 5 reps, best of two rounds; upstream baseline `18e1bd7e51` built with the same
-`build-llamacpp-rocm.sh`. The branch was rebased onto `fd36a77cf9` after this pass and not re-benched.
-Older `9aeaa889c` / `616c931e4` tables were superseded and removed.
+default flags, 5 reps, best of two rounds; upstream baseline `fd36a77cf9` built with the same
+`build-llamacpp-rocm.sh`. Older `18e1bd7e51` / `9aeaa889c` / `616c931e4` tables were superseded and
+removed; the batched decode table below was measured against `18e1bd7e51` and not re-run in the
+`fd36a77cf9` single-stream rebench.
 
-| Model | Quant | Test | upstream `18e1bd7e51` | fork | Delta |
+| Model | Quant | Test | upstream `fd36a77cf9` | fork | Delta |
 |-------|-------|------|---------------------:|-----:|------:|
-| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 776.65 | 1027.46 | +32.3% |
-| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 76.89 | 97.99 | +27.4% |
-| Qwen3.5-9B | UD-Q2_K_XL | pp512 | 645.68 | 917.61 | +42.1% |
-| Qwen3.5-9B | UD-Q2_K_XL | tg128 | 82.50 | 94.92 | +15.1% |
-| Qwen3.5-0.8B | BF16 | pp512 | 4098.51 | 6867.49 | +67.6% |
-| Qwen3.5-0.8B | BF16 | tg128 | 225.80 | 229.78 | +1.8% |
-| Spark-X2.6-4B | Q8_0 | pp512 | 1660.44 | 2226.72 | +34.1% |
-| Spark-X2.6-4B | Q8_0 | tg128 | 108.90 | 121.56 | +11.6% |
+| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 891.19 | 1028.50 | +15.4% |
+| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 76.30 | 97.01 | +27.1% |
+| Qwen3.5-9B | UD-Q2_K_XL | pp512 | 882.87 | 1002.88 | +13.6% |
+| Qwen3.5-9B | UD-Q2_K_XL | tg128 | 82.11 | 95.99 | +16.9% |
+| Qwen3.5-0.8B | BF16 | pp512 | 4373.15 | 7124.89 | +62.9% |
+| Qwen3.5-0.8B | BF16 | tg128 | 225.56 | 227.80 | +1.0% |
+| Spark-X2.6-4B | Q8_0 | pp512 | 1770.74 | 2222.32 | +25.5% |
+| Spark-X2.6-4B | Q8_0 | tg128 | 108.63 | 122.55 | +12.8% |
 
 ### Batched decode 1..12 requests
 
-`llama-batched-bench -ngl 99 -fa 1 -c 12288 -npp 128 -ntg 128 -npl 1,2,4,8,12`, same builds/session.
+`llama-batched-bench -ngl 99 -fa 1 -c 12288 -npp 128 -ntg 128 -npl 1,2,4,8,12`, earlier
+`18e1bd7e51` builds/session, not repeated in the `fd36a77cf9` single-stream rebench.
 Every row holds the KV cache at 256 tokens per slot; S_PP / S_TG are aggregate t/s over the batch.
 
 **Qwen3.5-0.8B BF16**

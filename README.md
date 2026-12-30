@@ -4,7 +4,7 @@
 
 **ROCm/HIP optimizations for AMD Vega20 (Radeon Pro VII, MI50, MI60)**
 
-`FirephoenixX02/llama.cpp-MI50` / branch `gfx906/mi50-optimization` / rebased onto upstream `18e1bd7e51` (2026-12-20) / MIT
+`FirephoenixX02/llama.cpp-MI50` / branch `gfx906/mi50-optimization` / rebased onto upstream `fd36a77cf9` (2026-12-27) / MIT
 
 </div>
 
@@ -40,25 +40,25 @@ digest and the register/LDS audit tool are in [MI50_ISA_OPTIMIZATION_NOTES.md](M
 is the upstream commit this branch is rebased onto, built with the same script. Two rounds were run
 for each cell; the numbers below are the best of the two.
 
-| Model | Quant | Test | upstream `18e1bd7e51` | this fork | Delta |
+| Model | Quant | Test | upstream `fd36a77cf9` | this fork | Delta |
 |-------|-------|------|---------------------:|----------:|------:|
-| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 776.65 | 1027.46 | +32.3% |
-| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 76.89 | 97.99 | +27.4% |
-| Qwen3.5-9B | UD-Q2_K_XL | pp512 | 645.68 | 917.61 | +42.1% |
-| Qwen3.5-9B | UD-Q2_K_XL | tg128 | 82.50 | 94.92 | +15.1% |
-| Qwen3.5-0.8B | BF16 | pp512 | 4098.51 | 6867.49 | +67.6% |
-| Qwen3.5-0.8B | BF16 | tg128 | 225.80 | 229.78 | +1.8% |
-| Spark-X2.6-4B | Q8_0 | pp512 | 1660.44 | 2226.72 | +34.1% |
-| Spark-X2.6-4B | Q8_0 | tg128 | 108.90 | 121.56 | +11.6% |
+| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 891.19 | 1028.50 | +15.4% |
+| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 76.30 | 97.01 | +27.1% |
+| Qwen3.5-9B | UD-Q2_K_XL | pp512 | 882.87 | 1002.88 | +13.6% |
+| Qwen3.5-9B | UD-Q2_K_XL | tg128 | 82.11 | 95.99 | +16.9% |
+| Qwen3.5-0.8B | BF16 | pp512 | 4373.15 | 7124.89 | +62.9% |
+| Qwen3.5-0.8B | BF16 | tg128 | 225.56 | 227.80 | +1.0% |
+| Spark-X2.6-4B | Q8_0 | pp512 | 1770.74 | 2222.32 | +25.5% |
+| Spark-X2.6-4B | Q8_0 | tg128 | 108.63 | 122.55 | +12.8% |
 
-Tokens per second, all layers offloaded. Both rounds of every row, plus the batched runs below,
-are in [FORK_TRACKING.md](FORK_TRACKING.md).
+Tokens per second, all layers offloaded. The batched runs below are in [FORK_TRACKING.md](FORK_TRACKING.md).
 
 ### Batched decode, 1-12 requests
 
-`llama-batched-bench -ngl 99 -fa 1 -c 12288 -npp 128 -ntg 128 -npl 1,2,4,8,12`, same two builds and
-session as above. S_PP / S_TG are the aggregate t/s over the batch; every row holds the KV cache at
-the same 256 tokens per slot, so the rows are comparable.
+`llama-batched-bench -ngl 99 -fa 1 -c 12288 -npp 128 -ntg 128 -npl 1,2,4,8,12`, measured against
+`18e1bd7e51` and not repeated in the `fd36a77cf9` single-stream rebench. S_PP / S_TG are the
+aggregate t/s over the batch; every row holds the KV cache at the same 256 tokens per slot, so the
+rows are comparable.
 
 **Qwen3.5-0.8B BF16**
 
