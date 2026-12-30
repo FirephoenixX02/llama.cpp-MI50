@@ -355,8 +355,7 @@ current shape.
 Numbers below are from README, measured on one Radeon Pro VII, ROCm 7.2.4, `llama-bench -m <model>`
 default flags, 5 reps, best of two rounds; upstream baseline `fd36a77cf9` built with the same
 `build-llamacpp-rocm.sh`. Older `18e1bd7e51` / `9aeaa889c` / `616c931e4` tables were superseded and
-removed; the batched decode table below was measured against `18e1bd7e51` and not re-run in the
-`fd36a77cf9` single-stream rebench.
+removed.
 
 | Model | Quant | Test | upstream `fd36a77cf9` | fork | Delta |
 |-------|-------|------|---------------------:|-----:|------:|
@@ -371,47 +370,48 @@ removed; the batched decode table below was measured against `18e1bd7e51` and no
 
 ### Batched decode 1..12 requests
 
-`llama-batched-bench -ngl 99 -fa 1 -c 12288 -npp 128 -ntg 128 -npl 1,2,4,8,12`, earlier
-`18e1bd7e51` builds/session, not repeated in the `fd36a77cf9` single-stream rebench.
+`llama-batched-bench -ngl 99 -fa 1 -c 12288 -npp 128 -ntg 128 -npl 1,2,4,8,12`, same
+`fd36a77cf9` builds/session, two interleaved rounds, best of two.
 Every row holds the KV cache at 256 tokens per slot; S_PP / S_TG are aggregate t/s over the batch.
 
 **Qwen3.5-0.8B BF16**
 
 | B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
 |--:|--------------:|----------:|------:|--------------:|----------:|------:|
-| 1 | 395.93 | 1733.78 | +337.9% | 224.69 | 229.02 | +1.9% |
-| 2 | 3764.10 | 5546.17 | +47.3% | 378.61 | 383.50 | +1.3% |
-| 4 | 4331.90 | 6940.96 | +60.2% | 465.00 | 479.37 | +3.1% |
-| 8 | 4537.38 | 6824.67 | +50.4% | 449.50 | 460.64 | +2.5% |
-| 12 | 4326.42 | 6893.55 | +59.3% | 369.87 | 627.91 | +69.8% |
+| 1 | 378.54 | 1975.52 | +421.9% | 222.55 | 224.74 | +1.0% |
+| 2 | 4055.77 | 5609.36 | +38.3% | 377.78 | 360.37 | -4.6% |
+| 4 | 4678.92 | 6774.28 | +44.8% | 463.70 | 451.03 | -2.7% |
+| 8 | 4673.77 | 7014.08 | +50.1% | 449.65 | 447.23 | -0.5% |
+| 12 | 4430.36 | 7391.23 | +66.8% | 369.02 | 624.85 | +69.3% |
 
 **Qwen3.5-9B UD-Q2_K_XL**
 
 | B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
 |--:|--------------:|----------:|------:|--------------:|----------:|------:|
-| 1 | 581.56 | 680.63 | +17.0% | 82.41 | 93.45 | +13.4% |
-| 2 | 656.21 | 857.19 | +30.6% | 127.90 | 154.70 | +21.0% |
-| 4 | 653.86 | 917.69 | +40.3% | 170.37 | 207.49 | +21.8% |
-| 8 | 664.36 | 916.62 | +38.0% | 224.32 | 260.56 | +16.2% |
-| 12 | 649.16 | 879.42 | +35.5% | 239.93 | 238.44 | -0.6% |
+| 1 | 810.68 | 751.51 | -7.3% | 82.33 | 95.17 | +15.6% |
+| 2 | 876.77 | 925.39 | +5.5% | 126.88 | 164.11 | +29.3% |
+| 4 | 888.01 | 1011.61 | +13.9% | 160.85 | 214.40 | +33.3% |
+| 8 | 870.31 | 1013.90 | +16.5% | 226.81 | 271.77 | +19.8% |
+| 12 | 863.30 | 975.83 | +13.0% | 246.07 | 242.39 | -1.5% |
 
 **Spark-X2.6-4B Q8_0**
 
 | B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
 |--:|--------------:|----------:|------:|--------------:|----------:|------:|
-| 1 | 1531.71 | 1702.58 | +11.2% | 107.59 | 120.59 | +12.1% |
-| 2 | 1698.89 | 2114.30 | +24.5% | 205.71 | 205.15 | -0.3% |
-| 4 | 1716.40 | 2314.67 | +34.9% | 315.10 | 304.04 | -3.5% |
-| 8 | 1721.87 | 2344.46 | +36.2% | 260.87 | 330.52 | +26.7% |
-| 12 | 1681.61 | 2155.93 | +28.2% | 391.39 | 309.70 | -20.9% |
+| 1 | 1641.51 | 1591.62 | -3.0% | 107.82 | 120.91 | +12.1% |
+| 2 | 1837.15 | 2091.88 | +13.9% | 206.38 | 205.72 | -0.3% |
+| 4 | 1844.65 | 2299.86 | +24.7% | 313.39 | 304.45 | -2.9% |
+| 8 | 1862.05 | 2316.55 | +24.4% | 374.01 | 332.65 | -11.1% |
+| 12 | 1796.89 | 2147.32 | +19.5% | 485.54 | 311.95 | -35.8% |
 
-- Prefill leads by 47-60% (0.8B, B >= 2) and 25-36% (4B, B >= 2). Ignore the B=1 prefill delta
-  (+338%): it is a first-batch one-time cost in the upstream build, not throughput.
-- Decode leads by 1.3-3.1% at B <= 8 on the 0.8B and by up to 26.7% at B = 8 on the 4B; the 0.8B
-  scales to 12 slots (229 -> 628 t/s). The 9B Q2_K batched Q2 matvec leads 13-22% up to B = 8 and is
-  within 1% at B = 12. The 4B B = 12 row (391 vs 310 t/s) is the remaining large loss: upstream's
-  mmvq keeps gaining from 12 slots while the fork's per-slot repacked decode kernels flatten after
-  B = 8.
+- Prefill leads by 38-67% on the 0.8B (B >= 2), 6-17% on the 9B (B >= 2; B = 1 is -7.3%) and
+  14-25% on the 4B (B >= 2; B = 1 is -3.0%). Ignore the 0.8B B = 1 prefill delta (+422%): it is a
+  first-batch one-time cost in the upstream build, not throughput.
+- Decode is mixed: the 0.8B leads only at B = 12 (+69%, 369 -> 625 t/s) and is 0.5-4.6% behind at
+  B <= 8; the 9B leads by 16-33% up to B = 8 and is 1.5% behind at B = 12; the 4B leads at B = 1
+  (+12%), is within 3% at B = 2/4, then falls to -11% at B = 8 and -35.8% at B = 12 (486 vs 312
+  t/s). The large-batch 4B gap is a column-count effect: upstream's mmvq keeps gaining from 12 slots
+  while the fork's per-slot repacked decode kernels flatten after B = 8.
 - Absolute levels depend on invocation order: `llama-bench -m <model>` measures tg128 after five
   pp512 reps, 4-5% lower than a fresh `-p 0 -n 128` process on this box.
 
