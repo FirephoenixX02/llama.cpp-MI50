@@ -130,5 +130,10 @@ function(ggml_cuda_fattn_instances DIR OUT_SRCS)
         list(APPEND SRCS ${MMA_SRCS})
     endforeach()
 
+    if (GGML_HIP)
+        file(GLOB TILE_NATIVE_SRCS "${DIR}/template-instances/fattn-tile-native-instance-*.cu")
+        list(APPEND SRCS ${TILE_NATIVE_SRCS})
+    endif()
+
     set(${OUT_SRCS} ${SRCS} PARENT_SCOPE)
 endfunction()
