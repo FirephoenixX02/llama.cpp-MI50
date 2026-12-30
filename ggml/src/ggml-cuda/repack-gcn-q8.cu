@@ -831,12 +831,12 @@ static void launch_q8_lds_nc(const q8_multi_args & args, const uint32_t rows, co
     mul_mat_vec_q8_0_repacked_lds_nc<NC, 4><<<grid, 256, 0, stream>>>(args, xq, ne0, x_stride);
 }
 
-// Wide Q8_0 batch (dense or grouped): keep 5-16 columns in one weight pass (ROWS=1, one column group).
+// Wide Q8_0 batch (dense or grouped): keep 5-16 columns in one weight pass (one column group).
 template <int NC>
 static void launch_q8_lds_nc_wide(const q8_multi_args & args, const uint32_t rows, const block_q8_1 * xq,
         const uint32_t ne0, const uint32_t x_stride, cudaStream_t stream) {
-    const dim3 grid((rows + 3) / 4);
-    mul_mat_vec_q8_0_repacked_lds_nc<NC, 1, NC><<<grid, 256, 0, stream>>>(args, xq, ne0, x_stride);
+    const dim3 grid((rows + 7) / 8);
+    mul_mat_vec_q8_0_repacked_lds_nc<NC, 2, NC><<<grid, 256, 0, stream>>>(args, xq, ne0, x_stride);
 }
 
 static bool q8_lds_nc_wide_dispatch(const q8_multi_args & args, const uint32_t rows, const block_q8_1 * xq,
