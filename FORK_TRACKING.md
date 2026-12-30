@@ -398,20 +398,18 @@ Every row holds the KV cache at 256 tokens per slot; S_PP / S_TG are aggregate t
 
 | B | S_PP upstream | S_PP fork | Delta | S_TG upstream | S_TG fork | Delta |
 |--:|--------------:|----------:|------:|--------------:|----------:|------:|
-| 1 | 1641.51 | 1591.62 | -3.0% | 107.82 | 120.91 | +12.1% |
-| 2 | 1837.15 | 2091.88 | +13.9% | 206.38 | 205.72 | -0.3% |
-| 4 | 1844.65 | 2299.86 | +24.7% | 313.39 | 304.45 | -2.9% |
-| 8 | 1862.05 | 2316.55 | +24.4% | 374.01 | 332.65 | -11.1% |
-| 12 | 1796.89 | 2147.32 | +19.5% | 485.54 | 311.95 | -35.8% |
+| 1 | 1641.51 | 1608.51 | -2.0% | 107.82 | 121.18 | +12.4% |
+| 2 | 1837.15 | 2094.88 | +14.0% | 206.38 | 205.73 | -0.3% |
+| 4 | 1844.65 | 2302.20 | +24.8% | 313.39 | 305.55 | -2.5% |
+| 8 | 1862.05 | 2342.32 | +25.8% | 374.01 | 438.33 | +17.2% |
+| 12 | 1796.89 | 2141.94 | +19.2% | 485.54 | 520.75 | +7.3% |
 
 - Prefill leads by 38-67% on the 0.8B (B >= 2), 6-17% on the 9B (B >= 2; B = 1 is -7.3%) and
-  14-25% on the 4B (B >= 2; B = 1 is -3.0%). Ignore the 0.8B B = 1 prefill delta (+422%): it is a
+  14-26% on the 4B (B >= 2; B = 1 is -2.0%). Ignore the 0.8B B = 1 prefill delta (+422%): it is a
   first-batch one-time cost in the upstream build, not throughput.
 - Decode is mixed: the 0.8B leads only at B = 12 (+69%, 369 -> 625 t/s) and is 0.5-4.6% behind at
   B <= 8; the 9B leads by 16-33% up to B = 8 and is 1.5% behind at B = 12; the 4B leads at B = 1
-  (+12%), is within 3% at B = 2/4, then falls to -11% at B = 8 and -35.8% at B = 12 (486 vs 312
-  t/s). The large-batch 4B gap is a column-count effect: upstream's mmvq keeps gaining from 12 slots
-  while the fork's per-slot repacked decode kernels flatten after B = 8.
+  (+12%) and at B >= 8 (+17% at B = 8, +7% at B = 12), and is within 3% at B = 2/4.
 - Absolute levels depend on invocation order: `llama-bench -m <model>` measures tg128 after five
   pp512 reps, 4-5% lower than a fresh `-p 0 -n 128` process on this box.
 
