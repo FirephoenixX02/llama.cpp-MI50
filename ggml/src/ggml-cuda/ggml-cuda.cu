@@ -3175,13 +3175,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
             ggml_cuda_lock_counter.fetch_add(1, std::memory_order_relaxed);
         }
 
-        // ThreadLocal mode captures repack's pool alloc and quantize kernels without Global's
-        // cross-thread invalidation of work on other streams during capture.
-#if defined(GGML_USE_HIP)
-        CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), hipStreamCaptureModeThreadLocal));
-#else
-        CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeThreadLocal));
-#endif
+        CUDA_CHECK(cudaStreamBeginCapture(cuda_ctx->stream(), cudaStreamCaptureModeRelaxed));
     }
 
     ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, use_cuda_graph, cuda_graph_update_required, graph_key);
