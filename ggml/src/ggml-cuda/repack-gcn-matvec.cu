@@ -318,6 +318,95 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_nib_repacked(
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
+// R4 IQ decode matvec (ported from ruby-gfx906 kq_r4): 4-bit codes decoded through the
+// 3-perm LUT, d and integer scales read from the per-256-weight header plane. HAS_IDS uses
+// 16-weight half-sub-block units so small-K expert tensors fill the wave.
+template <int MODE, bool HAS_IDS>
+static __global__ void __launch_bounds__(256) mul_mat_vec_r4_repacked(
+        const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
+        float * __restrict__ y, const uint32_t ne0, const uint32_t ne1,
+        const int32_t * __restrict__ ids_src1, const size_t expert_stride,
+        const uint32_t xs_id, const uint32_t dst_s1) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    if constexpr (HAS_IDS) {
+        const uint32_t a = blockIdx.y;
+        const uint32_t e = (uint32_t) ids_src1[a];
+        wbase += e * expert_stride;
+        xq    += (size_t) a * xs_id;
+        y     += (size_t) a * dst_s1;
+    } else {
+        GGML_UNUSED_VARS(ids_src1, expert_stride, xs_id, dst_s1);
+    }
+    constexpr int ROWS = 2;
+    const int wave = threadIdx.x >> 6;
+    const int lane = threadIdx.x & 63;
+    const int row0 = blockIdx.x * (ROWS * 4) + wave * ROWS;
+    const uint32_t n_sub = ne0 >> 5;
+    const uint32_t nsp   = ((n_sub & (n_sub - 1u)) == 0u) ? (n_sub + 1u) : n_sub;
+    const uint4   * codes = reinterpret_cast<const uint4 *>(wbase);
+    const uint8_t * hdr   = wbase + (size_t) ne1 * nsp * 16;
+
+    float acc[ROWS] = {0.0f, 0.0f};
+    const uint32_t n_unit = HAS_IDS ? n_sub * 2 : n_sub;
+    for (uint32_t u = lane; u < n_unit; u += 64) {
+        const uint32_t sb   = HAS_IDS ? (u >> 1) : u;
+        const uint32_t half = HAS_IDS ? (u & 1)  : 0;
+        const block_q8_1 * xb = xq + sb;
+        const float dx = __low2float(xb->ds);
+        const int * xq32 = reinterpret_cast<const int *>(xb->qs);
+#pragma unroll
+        for (int r = 0; r < ROWS; r++) {
+            const int row = row0 + r;
+            if (row >= (int) ne1) {
+                continue;
+            }
+            const uint4 q = codes[(size_t) row * nsp + sb];
+            float s_lo, s_hi;
+            repack_r4_scale<MODE>(hdr, row, ne0, sb, s_lo, s_hi);
+            const uint32_t qa[4] = { q.x, q.y, q.z, q.w };
+            if constexpr (HAS_IDS) {
+                int idot = 0;
+                if (half == 0) {
+#pragma unroll
+                    for (int j = 0; j < 4; j++) {
+                        idot = ggml_cuda_dp4a(repack_r4_lut<MODE>(qa[j]), xq32[j], idot);
+                    }
+                    acc[r] += s_lo * dx * (float) idot;
+                } else {
+#pragma unroll
+                    for (int j = 0; j < 4; j++) {
+                        idot = ggml_cuda_dp4a(repack_r4_lut<MODE>(qa[j] >> 4), xq32[j + 4], idot);
+                    }
+                    acc[r] += s_hi * dx * (float) idot;
+                }
+            } else {
+                int idot0 = 0, idot1 = 0;
+#pragma unroll
+                for (int j = 0; j < 4; j++) {
+                    idot0 = ggml_cuda_dp4a(repack_r4_lut<MODE>(qa[j]),      xq32[j],     idot0);
+                    idot1 = ggml_cuda_dp4a(repack_r4_lut<MODE>(qa[j] >> 4), xq32[j + 4], idot1);
+                }
+                if constexpr (MODE == REPACK_NIB_R42H) {
+                    acc[r] += dx * (s_lo * (float) idot0 + s_hi * (float) idot1);
+                } else {
+                    acc[r] += dx * s_lo * (float) (idot0 + idot1);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < ROWS; r++) {
+        const float a = warp_reduce_sum<64>(acc[r]);
+        if (lane == 0 && (row0 + r) < (int) ne1) {
+            y[row0 + r] = a;
+        }
+    }
+#else
+    GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, ids_src1, expert_stride, xs_id, dst_s1);
+    NO_DEVICE_CODE;
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+}
+
 // MXFP4 decode matvec: nibble plane decoded through kvalues_mxfp4, 1-byte e8m0 scale plane.
 // Same ROWS=2 per wave, 64 lanes per row as the other nibble matvecs.
 template <bool HAS_IDS>
@@ -1480,9 +1569,18 @@ void repack_gcn_launch_col(ggml_type eff, const uint8_t * w, const block_q8_1 * 
             const dim3 grid((ne01 + 7) / 8, 1, 1);
             mul_mat_vec_nib_repacked<REPACK_NIB_IQ4NL><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01);
         } break;
-        case GGML_TYPE_IQ3_S: {
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ3_S:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S: {
             const dim3 grid((ne01 + 7) / 8, 1, 1);
-            mul_mat_vec_nib_repacked<REPACK_NIB_IQ3S><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01);
+            switch (eff) {
+                case GGML_TYPE_IQ3_XXS: mul_mat_vec_r4_repacked<REPACK_NIB_R4X, false><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, nullptr, 0, 0, 0); break;
+                case GGML_TYPE_IQ3_S:   mul_mat_vec_r4_repacked<REPACK_NIB_R4S, false><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, nullptr, 0, 0, 0); break;
+                case GGML_TYPE_IQ2_XXS: mul_mat_vec_r4_repacked<REPACK_NIB_R42, false><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, nullptr, 0, 0, 0); break;
+                default:                mul_mat_vec_r4_repacked<REPACK_NIB_R42H, false><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, nullptr, 0, 0, 0); break;
+            }
         } break;
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q2_0:
@@ -1556,6 +1654,19 @@ void repack_gcn_launch_id_cols(ggml_type eff, const uint8_t * w, const block_q8_
             mul_mat_vec_mxfp4_repacked<true><<<grid, 256, 0, stream>>>(
                 w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01,
                 ids_d, expert_stride, xs_eff, dst_s1);
+        } break;
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ3_S:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S: {
+            const dim3 grid((ne01 + 7) / 8, n_assign, 1);
+            switch (eff) {
+                case GGML_TYPE_IQ3_XXS: mul_mat_vec_r4_repacked<REPACK_NIB_R4X, true><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, ids_d, expert_stride, xs_eff, dst_s1); break;
+                case GGML_TYPE_IQ3_S:   mul_mat_vec_r4_repacked<REPACK_NIB_R4S, true><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, ids_d, expert_stride, xs_eff, dst_s1); break;
+                case GGML_TYPE_IQ2_XXS: mul_mat_vec_r4_repacked<REPACK_NIB_R42, true><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, ids_d, expert_stride, xs_eff, dst_s1); break;
+                default:                mul_mat_vec_r4_repacked<REPACK_NIB_R42H, true><<<grid, 256, 0, stream>>>(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, ids_d, expert_stride, xs_eff, dst_s1); break;
+            }
         } break;
         case GGML_TYPE_Q8_0:
             repack_gcn_q8_id_col(w, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, (uint32_t) ne02,

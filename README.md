@@ -20,6 +20,9 @@ digest and the register/LDS audit tool are in [MI50_ISA_OPTIMIZATION_NOTES.md](M
   transformed at upload into a three-plane layout the decode matvec streams coalesced (~58% -> ~89%
   of HBM bandwidth), plus a repacked MMQ tile GEMM for prefill, 3D expert stacks and 2D-weight x
   3D-activation broadcast. BF16 weights are uploaded as F16. Per-type switches for Q8_0/Q5_1/IQ.
+  IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S use the lossless R4 4-bit code repack (ported from
+  ruby-gfx906) with dense and MoE decode, multi-column, GLU and MMQ kernels; the R4 path keeps
+  the original `d` and integer scales, so it does not add rounding to those types.
 - **GCN MMQ** tile config table swept on the MI50 (`bench/mmq/`), F32 GEMM and F32 row matvecs,
   `solve_tri` up to k=64, batched repacked matvecs for 2-8 concurrent slots.
 - **FATTN**: native `q8_0`/`q4_0` K/V tile on GCN (no F16 shadow), `kv_rows` lists on the tile and

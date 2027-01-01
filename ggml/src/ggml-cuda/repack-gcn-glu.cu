@@ -87,6 +87,70 @@ static __global__ void __launch_bounds__(256) mul_mat_vec_nib_repacked_glu(
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
+// R4 IQ dense gate+up GLU (ported from ruby-gfx906 kq_r4 with the fork's GLU fusion):
+// weights decode through the R4 3-perm LUT, scales from the per-256-weight header plane.
+template <int MODE>
+static __global__ void __launch_bounds__(256) mul_mat_vec_r4_repacked_glu(
+        const uint8_t * __restrict__ wup, const uint8_t * __restrict__ wgate,
+        const block_q8_1 * __restrict__ xq, float * __restrict__ y,
+        const uint32_t ne0, const uint32_t ne1, const int glu_op) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    constexpr int ROWS = 2;
+    const int wave = threadIdx.x >> 6;
+    const int lane = threadIdx.x & 63;
+    const int row0 = blockIdx.x * (ROWS * 4) + wave * ROWS;
+    const uint32_t n_sub = ne0 >> 5;
+    const uint32_t nsp   = ((n_sub & (n_sub - 1u)) == 0u) ? (n_sub + 1u) : n_sub;
+    const uint8_t * wb[2] = { wup, wgate };
+
+    float acc[2][ROWS] = {};
+    for (uint32_t sb = lane; sb < n_sub; sb += 64) {
+        const block_q8_1 * xb = xq + sb;
+        const float dx = __low2float(xb->ds);
+        const int * xq32 = reinterpret_cast<const int *>(xb->qs);
+#pragma unroll
+        for (int w2 = 0; w2 < 2; w2++) {
+            const uint4   * codes = reinterpret_cast<const uint4 *>(wb[w2]);
+            const uint8_t * hdr   = wb[w2] + (size_t) ne1 * nsp * 16;
+#pragma unroll
+            for (int r = 0; r < ROWS; r++) {
+                const int row = row0 + r;
+                if (row >= (int) ne1) {
+                    continue;
+                }
+                const uint4 q = codes[(size_t) row * nsp + sb];
+                const uint32_t qa[4] = { q.x, q.y, q.z, q.w };
+                float s_lo, s_hi;
+                repack_r4_scale<MODE>(hdr, row, ne0, sb, s_lo, s_hi);
+                int idot0 = 0, idot1 = 0;
+#pragma unroll
+                for (int j = 0; j < 4; j++) {
+                    idot0 = ggml_cuda_dp4a(repack_r4_lut<MODE>(qa[j]),      xq32[j],     idot0);
+                    idot1 = ggml_cuda_dp4a(repack_r4_lut<MODE>(qa[j] >> 4), xq32[j + 4], idot1);
+                }
+                if constexpr (MODE == REPACK_NIB_R42H) {
+                    acc[w2][r] += dx * (s_lo * (float) idot0 + s_hi * (float) idot1);
+                } else {
+                    acc[w2][r] += dx * s_lo * (float) (idot0 + idot1);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < ROWS; r++) {
+        const float up_v   = warp_reduce_sum<64>(acc[0][r]);
+        const float gate_v = warp_reduce_sum<64>(acc[1][r]);
+        if (lane == 0 && (row0 + r) < (int) ne1) {
+            const float g = glu_op == (int) GGML_GLU_OP_SWIGLU ? ggml_cuda_op_silu_single(gate_v) : ggml_cuda_op_gelu_single(gate_v);
+            y[row0 + r] = g * up_v;
+        }
+    }
+#else
+    GGML_UNUSED_VARS(wup, wgate, xq, y, ne0, ne1, glu_op);
+    NO_DEVICE_CODE;
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+}
+
 // Fused gate+up Q4_K matvec with GLU epilogue. Walks BOTH weight slabs
 // in one sub-block loop (one activation read, one launch) and writes
 // y[row] = glu(gate_dot) * up_dot — replacing two matvec launches plus
@@ -644,13 +708,22 @@ void ggml_cuda_mul_mat_repacked_fused_glu(ggml_backend_cuda_context & ctx,
         const block_q8_1 * xq = repack_quantize_x(ctx, src1, ne10_padded, src1_q8_1, stream);
         // nibble planes (ported from furnace gfx906-perf 7f70fff53)
         if (up_w->type == GGML_TYPE_Q4_0 || up_w->type == GGML_TYPE_IQ4_NL || up_w->type == GGML_TYPE_IQ4_XS ||
-                up_w->type == GGML_TYPE_IQ3_S || up_w->type == GGML_TYPE_MXFP4) {
+                up_w->type == GGML_TYPE_MXFP4) {
             const dim3 grid((ne01 + 7) / 8, 1, 1);
             switch (up_w->type) {
                 case GGML_TYPE_Q4_0:  mul_mat_vec_nib_repacked_glu<REPACK_NIB_Q4_0> <<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
-                case GGML_TYPE_IQ3_S: mul_mat_vec_nib_repacked_glu<REPACK_NIB_IQ3S> <<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
                 case GGML_TYPE_MXFP4: mul_mat_vec_nib_repacked_glu<REPACK_NIB_MXFP4><<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
                 default:              mul_mat_vec_nib_repacked_glu<REPACK_NIB_IQ4NL><<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
+            }
+            return;
+        }
+        if (repack_r4_mode_from_type(up_w->type) >= 0) {
+            const dim3 grid((ne01 + 7) / 8, 1, 1);
+            switch (up_w->type) {
+                case GGML_TYPE_IQ3_XXS: mul_mat_vec_r4_repacked_glu<REPACK_NIB_R4X> <<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
+                case GGML_TYPE_IQ3_S:   mul_mat_vec_r4_repacked_glu<REPACK_NIB_R4S> <<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
+                case GGML_TYPE_IQ2_XXS: mul_mat_vec_r4_repacked_glu<REPACK_NIB_R42> <<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
+                default:                mul_mat_vec_r4_repacked_glu<REPACK_NIB_R42H><<<grid, 256, 0, stream>>>(wu, wg, xq, dst_d, (uint32_t) ne00, (uint32_t) ne01, glu_op); break;
             }
             return;
         }

@@ -84,6 +84,9 @@ static inline ggml_type repack_eff_type(const ggml_type type) {
     return (type == GGML_TYPE_Q3_K && relabel) ? GGML_TYPE_Q6_K : type;
 }
 
+static inline int repack_r4_mode_from_type(ggml_type type);
+static inline size_t repack_r4_nbytes(ggml_type type, int64_t ne0, int64_t ne1);
+
 static inline size_t repack_gcn_nbytes(const ggml_type type_in, const int64_t ne0, const int64_t ne1) {
     const ggml_type type    = repack_eff_type(type_in);
     const int64_t nsp      = repack_q4k_nsp(ne0);
@@ -99,8 +102,12 @@ static inline size_t repack_gcn_nbytes(const ggml_type type_in, const int64_t ne
         case GGML_TYPE_MXFP4: return (size_t) ne1 * nsp * 17;
         case GGML_TYPE_Q4_0:
         case GGML_TYPE_IQ4_NL:
-        case GGML_TYPE_IQ4_XS:
-        case GGML_TYPE_IQ3_S:  return (size_t) ne1 * nsp * 18;
+        case GGML_TYPE_IQ4_XS: return (size_t) ne1 * nsp * 18;
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S:
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ3_S:  return repack_r4_nbytes(type, ne0, ne1);
         case GGML_TYPE_Q2_K:
         case GGML_TYPE_Q2_0:   return repack_q2_nbytes(type, ne0, ne1);
         case GGML_TYPE_BF16:   return (size_t) ne1 * ne0 * sizeof(ggml_fp16_t); // stored as f16, canonical row-major
@@ -188,18 +195,63 @@ static __device__ __forceinline__ uint32_t repack_spread1_hi(const uint32_t h) {
 }
 
 // Q5_K repacked matvec — Q4_K's shape plus the qh plane OR-ed onto the
-// --- nibble + fp16 scale plane formats (Q4_0 now; IQ4_NL / IQ4_XS / IQ3_S relabel onto the same
-// planes with a 16-entry codebook instead of q - 8, crossport R11/R12) ------------------------------
-// Ported from furnace gfx906-perf 7f70fff53 (sixvolts + Claude Fable 5.1).
-enum { REPACK_NIB_Q4_0 = 0, REPACK_NIB_IQ4NL = 1, REPACK_NIB_IQ3S = 2, REPACK_NIB_MXFP4 = 3 };
+// --- nibble plane formats: Q4_0 / IQ4_NL / IQ4_XS share 16 nibble bytes + one fp16 scale per
+// 32-weight sub-block (crossport R11/R12). The R4 modes (ported from ruby-gfx906 repack.cpp / mv_row.inc)
+// store a lossless 4-bit code per IQ2/IQ3 weight in the same 16-byte sub-block chunks, with the original
+// super-block d and integer scales in a separate per-256-weight header plane.
+// Ported from furnace gfx906-perf 7f70fff53 (sixvolts + Claude Fable 5.1) and ruby-gfx906 (G0ldd1).
+enum {
+    REPACK_NIB_Q4_0 = 0,
+    REPACK_NIB_IQ4NL = 1,
+    REPACK_NIB_MXFP4 = 2,
+    REPACK_NIB_R4X = 3,   // IQ3_XXS
+    REPACK_NIB_R4S = 4,   // IQ3_S
+    REPACK_NIB_R42 = 5,   // IQ2_XXS
+    REPACK_NIB_R42H = 6,  // IQ2_XS / IQ2_S (a scale per 16 weights)
+};
+
+static __host__ __device__ constexpr bool repack_nib_is_r4(const int mode) {
+    return mode >= REPACK_NIB_R4X;
+}
+
+static __host__ __device__ constexpr bool repack_r4_is_h(const int mode) {
+    return mode == REPACK_NIB_R42H;
+}
+
+static __host__ __device__ constexpr int repack_r4_hdr_bytes(const int mode) {
+    return repack_r4_is_h(mode) ? 16 : 8;
+}
+
+static __host__ __device__ inline int64_t repack_r4_nh(const int64_t ne0) {
+    const int64_t nb = ne0 / 256;
+    return (nb & (nb - 1)) == 0 ? nb + 1 : nb;
+}
+
+static inline int repack_r4_mode_from_type(const ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ3_XXS: return REPACK_NIB_R4X;
+        case GGML_TYPE_IQ3_S:   return REPACK_NIB_R4S;
+        case GGML_TYPE_IQ2_XXS: return REPACK_NIB_R42;
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S:   return REPACK_NIB_R42H;
+        default:                return -1;
+    }
+}
+
+static inline size_t repack_r4_nbytes(const ggml_type type, const int64_t ne0, const int64_t ne1) {
+    const int mode = repack_r4_mode_from_type(type);
+    if (mode < 0) {
+        GGML_ABORT("unsupported R4 repack type");
+    }
+    const int64_t nsp = repack_q4k_nsp(ne0);
+    const int64_t nh  = repack_r4_nh(ne0);
+    return (size_t) ne1 * ((size_t) nsp * 16 + (size_t) nh * repack_r4_hdr_bytes(mode));
+}
 
 // bytewise v - 8 on four nibbles without inter-byte borrow: the signed int8 Q4_0 weight dp4a wants
 static __device__ __forceinline__ uint32_t repack_sub8(const uint32_t v) {
     return ((v | 0x80808080u) - 0x08080808u) ^ 0x80808080u;
 }
-
-// IQ3_S values are the odd numbers -15..15: nibble n <-> 2n - 15
-static const __device__ int8_t repack_kvalues_iq3s[16] = { -15, -13, -11, -9, -7, -5, -3, -1, 1, 3, 5, 7, 9, 11, 13, 15 };
 
 // MXFP4 nibble expand on GCN: 2 v_perm (8-entry magnitude LUT) instead of the 6
 // get_int_from_table_16 uses. Host repack canonicalizes code 8 (-0) to 0, so the
@@ -221,6 +273,35 @@ static __device__ __forceinline__ int2 repack_mxfp4_lut(const uint32_t q) {
 #endif
 }
 
+// R4 4-bit code -> four signed int8 magnitudes, ported from ruby-gfx906 kq_r4::lut_s.
+// Code bit 3 is the sign, bits 0..2 pick the magnitude (3-perm LUT on gfx906).
+template <int MODE>
+static __device__ __forceinline__ int repack_r4_lut(const uint32_t q) {
+    constexpr int V = MODE == REPACK_NIB_R4X ? 0 : MODE == REPACK_NIB_R4S ? 1 : 2;
+    const uint32_t t0 = V == 0 ? 0x1C140C04u : V == 1 ? 0x07050301u : 0x002B1908u;
+    const uint32_t t1 = V == 0 ? 0x3E342C24u : V == 1 ? 0x0F0D0B09u : 0u;
+    const uint32_t t2 = V == 0 ? 0xE4ECF4FCu : V == 1 ? 0xF9FBFDFFu : 0x00D5E7F8u;
+    const uint32_t t3 = V == 0 ? 0xC2CCD4DCu : V == 1 ? 0xF1F3F5F7u : 0u;
+#if defined(GGML_USE_HIP) && defined(GCN)
+    const uint32_t sel = q & 0x07070707u;
+    if constexpr (V == 2) {
+        const uint32_t fs = (q & 0x03030303u) | ((q >> 1) & 0x04040404u);
+        return (int) __builtin_amdgcn_perm(t2, t0, fs);
+    }
+    const uint32_t lo = __builtin_amdgcn_perm(t1, t0, sel), hi = __builtin_amdgcn_perm(t3, t2, sel);
+    const uint32_t fs = ((q >> 1) & 0x04040404u) | 0x03020100u;
+    return (int) __builtin_amdgcn_perm(hi, lo, fs);
+#else
+    uint32_t r = 0;
+    for (int b = 0; b < 4; ++b) {
+        const int i = (q >> (8 * b)) & 15;
+        const uint32_t t = i < 4 ? t0 : i < 8 ? t1 : i < 12 ? t2 : t3;
+        r |= ((t >> (8 * (i & 3))) & 255u) << (8 * b);
+    }
+    return (int) r;
+#endif
+}
+
 // one nibble word (weights 4j..4j+3 low, 16+4j..16+4j+3 high) to two signed int8 dp4a words
 template <int MODE>
 static __device__ __forceinline__ void repack_nib_decode(const uint32_t q, int & lo, int & hi) {
@@ -231,8 +312,11 @@ static __device__ __forceinline__ void repack_nib_decode(const uint32_t q, int &
         const int2 v = repack_mxfp4_lut(q);
         lo = v.x;
         hi = v.y;
+    } else if constexpr (repack_nib_is_r4(MODE)) {
+        lo = repack_r4_lut<MODE>(q);
+        hi = repack_r4_lut<MODE>(q >> 4);
     } else {
-        const int2 v = get_int_from_table_16((int) q, MODE == REPACK_NIB_IQ4NL ? kvalues_iq4nl : repack_kvalues_iq3s);
+        const int2 v = get_int_from_table_16((int) q, kvalues_iq4nl);
         lo = v.x;
         hi = v.y;
     }
@@ -247,6 +331,27 @@ static __device__ __forceinline__ float repack_nib_scale(const uint8_t * scales,
     } else {
         const uint16_t db = reinterpret_cast<const uint16_t *>(scales)[idx];
         return __half2float(*reinterpret_cast<const __half *>(&db));
+    }
+}
+
+// R4 scale for one 32-weight sub-block: d comes from the 256-weight block header, the integer
+// scale nibble from its packed scales. H modes (IQ2_XS / IQ2_S) have one scale per 16 weights.
+template <int MODE>
+static __device__ __forceinline__ void repack_r4_scale(const uint8_t * hdr_plane, const int64_t row,
+        const int64_t ne0, const uint32_t sb, float & s_lo, float & s_hi) {
+    const int hdrb = repack_r4_hdr_bytes(MODE);
+    const int64_t nh = repack_r4_nh(ne0);
+    const uint8_t * h = hdr_plane + ((size_t) row * nh + (sb >> 3)) * hdrb;
+    const float d = __half2float(*reinterpret_cast<const __half *>(h));
+    const float f = d * (MODE == REPACK_NIB_R4X ? 0.25f : MODE == REPACK_NIB_R4S ? 1.0f : 0.125f);
+    const int c = (int) (sb & 7);
+    if constexpr (MODE == REPACK_NIB_R42H) {
+        const uint8_t sc = h[4 + c];
+        s_lo = f * (float) (1 + 2 * (int) (sc & 15u));
+        s_hi = f * (float) (1 + 2 * (int) (sc >> 4));
+    } else {
+        const uint32_t scw = *reinterpret_cast<const uint32_t *>(h + 4);
+        s_lo = s_hi = f * (float) (1 + 2 * (int) ((scw >> (4 * c)) & 15u));
     }
 }
 

@@ -76,13 +76,21 @@ bool ggml_cuda_repack_tensor_supported(const ggml_tensor * t) {
             return q40 && ggml_n_dims(t) == 2 && t->ne[0] % 32 == 0;
         }
         case GGML_TYPE_IQ4_NL:
-        case GGML_TYPE_IQ4_XS:
-        case GGML_TYPE_IQ3_S: {
-            // the IQ family relabels onto the Q4_0 planes (IQ4_NL exactly; IQ4_XS / IQ3_S with the
-            // sub-block scale folded to fp16, and IQ3_S at 4.5 instead of 3.44 bpw on device);
-            // 2D weights only. GGML_CUDA_REPACK_IQ=0 opts out.
+        case GGML_TYPE_IQ4_XS: {
+            // the IQ4 family relabels onto the Q4_0 planes (IQ4_NL exactly; IQ4_XS with the
+            // sub-block scale folded to fp16); 2D weights only. GGML_CUDA_REPACK_IQ=0 opts out.
             static const bool iq = repack_env_enabled("GGML_CUDA_REPACK_IQ", true);
             return iq && ggml_n_dims(t) == 2 && t->ne[0] % (t->type == GGML_TYPE_IQ4_NL ? 32 : 256) == 0;
+        }
+        case GGML_TYPE_IQ3_XXS:
+        case GGML_TYPE_IQ3_S:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S: {
+            // R4 lossless 4-bit repack (ported from ruby-gfx906): dense and 3D expert stacks.
+            // GGML_CUDA_REPACK_IQ=0 opts out.
+            static const bool iq = repack_env_enabled("GGML_CUDA_REPACK_IQ", true);
+            return iq && (ggml_n_dims(t) == 2 || ggml_n_dims(t) == 3) && t->ne[0] % 256 == 0;
         }
         default:             return false;
     }
@@ -430,32 +438,95 @@ static void repack_iq4_xs_host(const block_iq4_xs * blocks, uint8_t * dst, const
     }
 }
 
-// IQ3_S onto the nibble planes: ggml's own dequantizer recovers each weight as db * v with v an odd
-// integer in -15..15, stored as the nibble (v + 15) / 2 (the device codebook is 2n - 15), and
-// db = d * (1 + 2*s) folded to fp16 per sub-block. 4.5 bpw on device for 3.44 on disk.
-static void repack_iq3_s_host(const block_iq3_s * blocks, uint8_t * dst, const int64_t ne0, const int64_t ne1) {
-    const int64_t n_blocks = ne0 / 256;
-    const int64_t nsp      = repack_q4k_nsp(ne0);
-    const size_t  nib_len  = (size_t) ne1 * nsp * 16;
-    memset(dst, 0, nib_len + (size_t) ne1 * nsp * 2);
-    std::vector<float> yf(256);
-    for (int64_t row = 0; row < ne1; row++) {
-        for (int64_t blk = 0; blk < n_blocks; blk++) {
-            const block_iq3_s * b = &blocks[row * n_blocks + blk];
-            dequantize_row_iq3_s(b, yf.data(), 256);
-            const float d = repack_half_bits_to_f32(&b->d);
-            for (int ib = 0; ib < 8; ib++) {
-                const size_t idx = (size_t)(row * nsp + blk * 8 + ib);
-                const float db = d * (float) (1 + 2 * ((b->scales[ib / 2] >> 4 * (ib % 2)) & 0xf));
-                uint8_t * nib = dst + idx * 16;
-                for (int k = 0; k < 16; k++) {
-                    const int v0 = (int) lroundf(yf[32 * ib + k]      / db); // odd, -15..15
-                    const int v1 = (int) lroundf(yf[32 * ib + k + 16] / db);
-                    nib[k] = (uint8_t) (((v0 + 15) >> 1) | (((v1 + 15) >> 1) << 4));
+// R4 IQ repack (ported from ruby-gfx906 repack.cpp r4_block / repack.h row4_layout):
+// each 256-weight super-block keeps d and its integer scales in a header plane, and stores
+// a lossless 4-bit code per weight (sign << 3 | magnitude index) in the nibble chunks.
+static void repack_r4_block(const int mode, const ggml_type type, const uint8_t * b,
+        uint8_t * hdr, uint8_t * code, const ggml_type_traits * tr) {
+    static const int MX[8] = {4, 12, 20, 28, 36, 44, 52, 62};
+    static const int MS[8] = {1, 3, 5, 7, 9, 11, 13, 15};
+    static const int M2[8] = {8, 25, 43, -1, -1, -1, -1, -1};
+    const bool H = repack_r4_is_h(mode);
+    const int * M = mode == REPACK_NIB_R4X ? MX : mode == REPACK_NIB_R4S ? MS : M2;
+    const int hdrb = repack_r4_hdr_bytes(mode);
+    float y[256];
+    tr->to_float(b, y, 256);
+    uint16_t dh;
+    memcpy(&dh, b, 2);
+    const float d = ggml_fp16_to_fp32(dh);
+    uint64_t sc = 0;
+    memset(hdr, 0, hdrb);
+    memcpy(hdr, &dh, 2);
+    for (int c = 0; c < 8; ++c) {
+        int s[2];
+        if (mode == REPACK_NIB_R4X) {
+            uint32_t a;
+            memcpy(&a, b + 2 + 64 + 4 * c, 4);
+            s[0] = s[1] = (int) (a >> 28);
+        } else if (mode == REPACK_NIB_R4S) {
+            s[0] = s[1] = ((int) b[106 + c / 2] >> (4 * (c & 1))) & 15;
+        } else if (mode == REPACK_NIB_R42) {
+            uint32_t a;
+            memcpy(&a, b + 2 + 8 * c + 4, 4);
+            s[0] = s[1] = (int) (a >> 28);
+        } else {
+            const uint8_t sb = b[(type == GGML_TYPE_IQ2_XS ? 66 : 74) + c];
+            s[0] = sb & 15;
+            s[1] = sb >> 4;
+        }
+        if (H) {
+            sc |= (uint64_t) s[0] << (8 * c) | (uint64_t) s[1] << (8 * c + 4);
+        } else {
+            sc |= (uint64_t) s[0] << (4 * c);
+        }
+        for (int j = 0; j < 32; ++j) {
+            const int sh = s[j >> 4];
+            const float db = mode == REPACK_NIB_R4X ? d * (0.5f + (float) sh) * 0.5f
+                           : mode == REPACK_NIB_R4S ? d * (float) (1 + 2 * sh)
+                           :                          d * (0.5f + (float) sh) * 0.25f;
+            const float v = y[32 * c + j];
+            int ccode = 0;
+            if (db != 0.0f) {
+                const int q = (int) lrintf(v / db), a = q < 0 ? -q : q;
+                int mi = -1;
+                for (int k = 0; k < 8; ++k) {
+                    if (M[k] == a) {
+                        mi = k;
+                    }
                 }
-                const ggml_fp16_t dl = ggml_fp32_to_fp16(db);
-                memcpy(dst + nib_len + idx * 2, &dl, 2);
+                if (mi < 0 || db * (float) q != v) {
+                    GGML_ABORT("R4 repack: value off the grid");
+                }
+                ccode = (q < 0 ? 8 : 0) | mi;
+            } else if (v != 0.0f) {
+                GGML_ABORT("R4 repack: zero scale with a non-zero value");
             }
+            code[16 * c + (j & 15)] |= (uint8_t) (ccode << (j < 16 ? 0 : 4));
+        }
+    }
+    memcpy(hdr + 4, &sc, H ? 8 : 4);
+}
+
+static void repack_r4_host(const ggml_type type, const uint8_t * src, uint8_t * dst,
+        const int64_t ne0, const int64_t ne1) {
+    const int mode = repack_r4_mode_from_type(type);
+    const int hdrb = repack_r4_hdr_bytes(mode);
+    const int64_t n_blocks = ne0 / 256;
+    const int64_t nsp = repack_q4k_nsp(ne0);
+    const int64_t nh = repack_r4_nh(ne0);
+    const size_t code_row = (size_t) nsp * 16;
+    const size_t hdr_row  = (size_t) nh * hdrb;
+    const size_t bs = ggml_type_size(type);
+    const ggml_type_traits * tr = ggml_get_type_traits(type);
+    memset(dst, 0, (size_t) ne1 * (code_row + hdr_row));
+    uint8_t * hdr_plane = dst + (size_t) ne1 * code_row;
+    for (int64_t row = 0; row < ne1; row++) {
+        const uint8_t * src_row = src + (size_t) row * n_blocks * bs;
+        uint8_t * code_row_dst = dst + (size_t) row * code_row;
+        uint8_t * hdr_row_dst = hdr_plane + (size_t) row * hdr_row;
+        for (int64_t blk = 0; blk < n_blocks; blk++) {
+            repack_r4_block(mode, type, src_row + blk * bs,
+                hdr_row_dst + blk * hdrb, code_row_dst + blk * 8 * 16, tr);
         }
     }
 }
@@ -833,7 +904,7 @@ static void ggml_cuda_mul_mat_repacked_slice(ggml_backend_cuda_context & ctx,
     }
     static const bool no_kq_nc = getenv("GGML_CUDA_NO_KQ_NC") != nullptr;
     const bool eff_nib = eff == GGML_TYPE_Q4_0 || eff == GGML_TYPE_IQ4_NL || eff == GGML_TYPE_IQ4_XS ||
-                         eff == GGML_TYPE_IQ3_S || eff == GGML_TYPE_MXFP4;
+                         eff == GGML_TYPE_MXFP4 || repack_r4_mode_from_type(eff) >= 0;
     if (!no_kq_nc &&
         (((eff == GGML_TYPE_Q4_K || (src0->type == GGML_TYPE_Q3_K && eff == GGML_TYPE_Q6_K) || eff_nib) && ne11 >= 2 && ne11 <= 16) ||
          ((eff == GGML_TYPE_Q5_K || (eff == GGML_TYPE_Q6_K && src0->type != GGML_TYPE_Q3_K)) && ne11 >= 9 && ne11 <= 16))) {
@@ -1302,7 +1373,8 @@ bool ggml_cuda_repack_should_fuse_glu(const ggml_tensor * up, const ggml_tensor 
     // Q8_0 / Q4_0 / IQ family: dense decode only
     // (ported from furnace gfx906-perf 7f70fff53, sixvolts + Claude Fable 5.1)
     const bool dense_only = wu->type == GGML_TYPE_Q8_0 || wu->type == GGML_TYPE_Q4_0 || wu->type == GGML_TYPE_IQ4_NL ||
-                            wu->type == GGML_TYPE_IQ4_XS || wu->type == GGML_TYPE_IQ3_S || wu->type == GGML_TYPE_MXFP4;
+                            wu->type == GGML_TYPE_IQ4_XS || wu->type == GGML_TYPE_MXFP4 ||
+                            repack_r4_mode_from_type(wu->type) >= 0;
     if (wu->type != GGML_TYPE_Q4_K && !(dense_only && up->src[2] == nullptr)) {
         return false;
     }
@@ -1371,7 +1443,11 @@ static void ggml_backend_cuda_repack_buffer_set_tensor(
                 break;
             case GGML_TYPE_IQ4_NL: repack_iq4_nl_host((const block_iq4_nl *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_IQ4_XS: repack_iq4_xs_host((const block_iq4_xs *) src_e, dst_e, ne0, ne1); break;
-            case GGML_TYPE_IQ3_S:  repack_iq3_s_host ((const block_iq3_s  *) src_e, dst_e, ne0, ne1); break;
+            case GGML_TYPE_IQ3_XXS:
+            case GGML_TYPE_IQ3_S:
+            case GGML_TYPE_IQ2_XXS:
+            case GGML_TYPE_IQ2_XS:
+            case GGML_TYPE_IQ2_S:  repack_r4_host(tensor->type, src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q4_K: repack_q4k_host ((const block_q4_K *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q5_K: repack_q5k_host ((const block_q5_K *) src_e, dst_e, ne0, ne1); break;
             case GGML_TYPE_Q6_K: repack_q6k_host ((const block_q6_K *) src_e, dst_e, ne0, ne1); break;

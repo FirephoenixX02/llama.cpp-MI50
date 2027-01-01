@@ -14,17 +14,24 @@
 | **Base / merge-base** | `fd36a77cf9` - `sampling: take top-k candidates straight from the logits when possible (#32458)` |
 | **Base date** | 2026-12-27 |
 | **Commits ahead of base** | 138 on `HEAD` (`git rev-list --count fd36a77cf9..HEAD`) |
-| **Last doc update** | 2026-12-29 |
+| **Last doc update** | 2027-01-01 |
 | **Upstream `origin/master`** | `fd36a77cf9` (2026-12-27) |
 | **Latest benchmark base** | `fd36a77cf9` (2026-12-30, README single-stream table) |
 | **Backup** | `backup/mi50-pre-rebase-20261227` at `5758ad7bc9`; older pre-rebase backups retained locally |
-| **Donors** | `furnace/gfx906-perf` (`fc353a5ac`, `4f30c1bda`), `milpster/gfx906-llama-cpp`, `mx-llama.cpp`, `mi50-lab` (see commit bodies and [Links & References](#links--references)) |
+| **Donors** | `furnace/gfx906-perf` (`fc353a5ac`, `4f30c1bda`), `milpster/gfx906-llama-cpp`, `mx-llama.cpp`, `mi50-lab`, `ruby-gfx906` (R4 IQ repack) (see commit bodies and [Links & References](#links--references)) |
 
 ### Update Log
 
 Newest first. Older rebase notes, donor tables and superseded benchmark runs were pruned; `git show <sha>`
 keeps the full per-commit history.
 
+- **2027-01-01** - Ported the Ruby (ruby-gfx906) R4 lossless IQ repack for IQ2_XXS / IQ2_XS / IQ2_S /
+  IQ3_XXS / IQ3_S to the GCN repack buffer: 4-bit code plane plus a per-256-weight header with the
+  original `d` and integer scales, dense and 3D expert stacks, decode matvec, 2-16 column and fused
+  gate/up GLU decode, and MMQ dense/MoE tile GEMM. Verified against CPU `MUL_MAT` / `MUL_MAT_ID`
+  with `ggml_quantize_chunk` on all five types (NMSE ~6e-5, activation quantization noise only).
+  Benchmarked against upstream `fd36a77cf9` on requantized Qwen3.5-0.8B: pp512 +27.6% to +35.0%,
+  tg128 +38.5% to +61.3% (see "R4 IQ repack (ruby-gfx906 port)" under Benchmarks).
 - **2026-12-21** - MXFP4 repack on GCN (17 B/32 weights, VRAM-neutral) for dense/MoE decode, narrow
   batches, MMQ tiles and fused gate+up GLU. See "Latest rounds (2026-12-20..21)".
 - **2026-12-20** - rebase onto `18e1bd7e51` (later moved to `fd36a77cf9` on 2026-12-27): upstream
@@ -367,6 +374,27 @@ removed.
 | Qwen3.5-0.8B | BF16 | tg128 | 225.56 | 227.80 | +1.0% |
 | Spark-X2.6-4B | Q8_0 | pp512 | 1770.74 | 2222.32 | +25.5% |
 | Spark-X2.6-4B | Q8_0 | tg128 | 108.63 | 122.55 | +12.8% |
+
+### R4 IQ repack (ruby-gfx906 port)
+
+Qwen3.5-0.8B-BF16 requantized with `llama-quantize --pure` to each R4-covered format
+(`IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`; IQ2 used a 20-chunk imatrix from
+`wikitext-2-raw/wiki.train.raw`, IQ3_XXS also used it). One Radeon Pro VII, ROCm 7.2.4,
+sequential ABBA rounds, `llama-bench -r 5 -ngl 99 -p 512 -n 128`, best of two rounds
+(four for IQ3_S). The parallel-run numbers from the first attempt were discarded.
+
+| Model (0.8B) | Quant | Test | upstream `fd36a77cf9` | R4 repack | Delta |
+|--------------|-------|------|---------------------:|----------:|------:|
+| Qwen3.5-0.8B | IQ2_S | pp512 | 6612.25 | 8435.03 | +27.6% |
+| Qwen3.5-0.8B | IQ2_S | tg128 | 233.12 | 348.68 | +49.6% |
+| Qwen3.5-0.8B | IQ2_XS | pp512 | 6594.09 | 8490.07 | +28.8% |
+| Qwen3.5-0.8B | IQ2_XS | tg128 | 233.28 | 345.73 | +48.2% |
+| Qwen3.5-0.8B | IQ2_XXS | pp512 | 6655.24 | 8583.48 | +29.0% |
+| Qwen3.5-0.8B | IQ2_XXS | tg128 | 233.74 | 361.45 | +54.6% |
+| Qwen3.5-0.8B | IQ3_S | pp512 | 6360.86 | 8590.29 | +35.0% |
+| Qwen3.5-0.8B | IQ3_S | tg128 | 217.70 | 351.10 | +61.3% |
+| Qwen3.5-0.8B | IQ3_XXS | pp512 | 6490.85 | 8654.99 | +33.3% |
+| Qwen3.5-0.8B | IQ3_XXS | tg128 | 247.29 | 342.40 | +38.5% |
 
 ### Batched decode 1..12 requests
 
@@ -783,7 +811,7 @@ it escapes to another function; use `static thread_local`, heap, or mutate/resto
 | `GGML_CUDA_REPACK_Q2_0` / `_Q2_K` | ON for GCN (`0` opts out) | 2-bit repack: payload stays 2 bits, planes split quant + `d` (Q2_0) or quant + `sc\|m` + `d\|dmin` (Q2_K). Decode-only win; prefill parity with stock path. |
 | `GGML_CUDA_REPACK_MXFP4` | ON for GCN (`off` opts out) | MXFP4 repack: 16 B split-half nibbles + 1 B e8m0 scale per 32 weights (17 B/block, VRAM-neutral); dense/MoE decode, narrow batches, MMQ tiles, dense fused gate+up GLU. |
 | `GGML_CUDA_REPACK_BF16` | ON (`off` opts out; `GGML_CUDA_CUBLAS_COMPUTE_TYPE=bf16` also opts out) | 2D MUL_MAT BF16 weights stored as f16 in the repack buffer; relabels BF16 -> F16 so stock f16 mmvf/Hgemm runs. `token_embd` stays default buft. |
-| `GGML_CUDA_REPACK_Q4_0` / `_IQ` | ON (`0` opts out) | Q4_0 / IQ4_NL / IQ4_XS / IQ3_S repack, 2D weights only. |
+| `GGML_CUDA_REPACK_Q4_0` / `_IQ` | ON (`0` opts out) | Q4_0 repack and IQ4_NL / IQ4_XS nibble-plane repack (2D weights only). IQ2_XXS / IQ2_XS / IQ2_S / IQ3_XXS / IQ3_S use the lossless R4 repack (dense and 3D expert stacks). |
 | `GGML_CUDA_NO_Q2_NC=1` | unset (batched kernel on) | Q2_0/Q2_K batched decode back to the per-column loop for A/B. |
 | `GGML_CUDA_Q2_LPR` / `GGML_CUDA_Q2_ROWS` | auto (`32`/`16`/`64` by row length) / `2` | Q2 matvec lanes per row and rows per lane; `LPR=32` with `ROWS=2` is the model-level best. |
 | `GGML_CUDA_Q3K_RELABEL=1` | ON (`0` keeps 3-bit kernels) | Q3_K stored/computed as Q6_K planes (exact). |

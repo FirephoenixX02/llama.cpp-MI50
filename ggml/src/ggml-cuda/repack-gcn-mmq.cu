@@ -1604,6 +1604,148 @@ static __global__ void __launch_bounds__(256, 2) mmq_gemm_q2_repacked(
 #endif // defined(GGML_USE_HIP) && defined(GCN)
 }
 
+// R4 IQ MMQ tile GEMM (ported from ruby-gfx906 kq_r4): codes decode to int8 in LDS once,
+// d and integer scales come from the per-256-weight header plane.
+template <int MODE, bool HAS_IDS, int TN_>
+static __global__ void __launch_bounds__(256, HAS_IDS ? MMQ_RP_OCC_ID : 2) mmq_gemm_r4_repacked(
+        const uint8_t * __restrict__ wbase, const block_q8_1 * __restrict__ xq,
+        float * __restrict__ y, const uint32_t ne0, const uint32_t ne1,
+        const uint32_t n_tok, const uint32_t x_stride,
+        const int32_t * __restrict__ ids_src1, const int32_t * __restrict__ ids_dst,
+        const int32_t * __restrict__ expert_bounds, const int32_t * __restrict__ tile_off,
+        const int32_t * __restrict__ tile_expert,
+        const uint32_t n_expert, const size_t expert_stride, const uint32_t dst_s1) {
+#if defined(GGML_USE_HIP) && defined(GCN)
+    const int t  = threadIdx.x;
+    const int tx = t & 15;
+    const int ty = t >> 4;
+    const uint32_t row0 = blockIdx.x * MMQ_RP_BM;
+    uint32_t tok0 = blockIdx.y * (16 * TN_);
+    uint32_t a_base = 0, a_end = 0;
+    if constexpr (HAS_IDS) {
+        if (blockIdx.y >= (uint32_t) tile_off[n_expert]) {
+            return;
+        }
+        const uint32_t e = (uint32_t) tile_expert[blockIdx.y];
+        const uint32_t local_tile = blockIdx.y - (uint32_t) tile_off[e];
+        a_base = (uint32_t) expert_bounds[e] + local_tile * (16 * TN_);
+        a_end  = (uint32_t) expert_bounds[e + 1];
+        wbase += e * expert_stride;
+        tok0   = 0;
+    } else {
+        GGML_UNUSED_VARS(ids_src1, ids_dst, expert_bounds, tile_off, tile_expert, n_expert, expert_stride);
+    }
+
+    const uint32_t n_sub = ne0 >> 5;
+    const uint32_t nsp   = ((n_sub & (n_sub - 1u)) == 0u) ? (n_sub + 1u) : n_sub;
+    const uint4   * codes = reinterpret_cast<const uint4 *>(wbase);
+    const uint8_t * hdr   = wbase + (size_t) ne1 * nsp * 16;
+
+    __shared__ __align__(16) int sW8[MMQ_RP_BM][MMQ_RP_BK * 8 + 4];
+    __shared__ float2          sWs[MMQ_RP_BM][MMQ_RP_BK];
+    __shared__ mmq_x8 sX[(16 * TN_)][MMQ_RP_BK + 1];
+
+    float acc[MMQ_RP_TM][TN_] = {};
+    const int lr = t >> 2;
+    const int lk = t & 3;
+    const bool xstage = lr < (16 * TN_);
+
+    for (uint32_t sb0 = 0; sb0 < n_sub; sb0 += MMQ_RP_BK) {
+        const uint32_t sb   = sb0 + lk;
+        const uint32_t wrow = row0 + lr;
+        if (wrow < ne1 && sb < n_sub) {
+            const uint4 q = codes[(size_t) wrow * nsp + sb];
+            const uint32_t qa[4] = { q.x, q.y, q.z, q.w };
+#pragma unroll
+            for (int j = 0; j < 4; j++) {
+                sW8[lr][lk * 8 + j]     = repack_r4_lut<MODE>(qa[j]);
+                sW8[lr][lk * 8 + 4 + j] = repack_r4_lut<MODE>(qa[j] >> 4);
+            }
+            float s0, s1;
+            repack_r4_scale<MODE>(hdr, wrow, ne0, sb, s0, s1);
+            sWs[lr][lk] = make_float2(s0, s1);
+        } else {
+#pragma unroll
+            for (int j = 0; j < 8; j++) {
+                sW8[lr][lk * 8 + j] = 0;
+            }
+            sWs[lr][lk] = make_float2(0.0f, 0.0f);
+        }
+        if (xstage) {
+            bool   valid = sb < n_sub;
+            size_t xrow  = 0;
+            if constexpr (HAS_IDS) {
+                const uint32_t a = a_base + lr;
+                valid = valid && a < a_end;
+                xrow  = valid ? (size_t) ids_src1[a] : 0;
+            } else {
+                valid = valid && tok0 + lr < n_tok;
+                xrow  = tok0 + lr;
+            }
+            if (valid) {
+                mmq_x8_stage(sX[lr][lk], xq[xrow * x_stride + sb]);
+            } else {
+                sX[lr][lk].d = 0.0f; sX[lr][lk].s = 0.0f;
+            }
+        }
+        __syncthreads();
+
+#pragma unroll
+        for (int kk = 0; kk < MMQ_RP_BK; kk++) {
+#pragma unroll
+            for (int n = 0; n < TN_; n++) {
+                const mmq_x8 * xb = &sX[tx + n * 16][kk];
+                const int * xq32 = reinterpret_cast<const int *>(xb->qs);
+                const float dx = xb->d;
+#pragma unroll
+                for (int r = 0; r < MMQ_RP_TM; r++) {
+                    const int * w8 = &sW8[ty + r * 16][kk * 8];
+                    int idot0 = 0, idot1 = 0;
+#pragma unroll
+                    for (int j = 0; j < 4; j++) {
+                        idot0 = ggml_cuda_dp4a(w8[j],     xq32[j],     idot0);
+                        idot1 = ggml_cuda_dp4a(w8[j + 4], xq32[j + 4], idot1);
+                    }
+                    const float2 s = sWs[ty + r * 16][kk];
+                    if constexpr (MODE == REPACK_NIB_R42H) {
+                        acc[r][n] += dx * (s.x * (float) idot0 + s.y * (float) idot1);
+                    } else {
+                        acc[r][n] += dx * s.x * (float) (idot0 + idot1);
+                    }
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+#pragma unroll
+    for (int r = 0; r < MMQ_RP_TM; r++) {
+        const uint32_t row = row0 + ty + r * 16;
+        if (row >= ne1) {
+            continue;
+        }
+#pragma unroll
+        for (int n = 0; n < TN_; n++) {
+            if constexpr (HAS_IDS) {
+                const uint32_t a = a_base + tx + n * 16;
+                if (a < a_end) {
+                    y[(size_t) ids_dst[a] * dst_s1 + row] = acc[r][n];
+                }
+            } else {
+                const uint32_t tok = tok0 + tx + n * 16;
+                if (tok < n_tok) {
+                    y[(size_t) tok * dst_s1 + row] = acc[r][n];
+                }
+            }
+        }
+    }
+#else
+    GGML_UNUSED_VARS(wbase, xq, y, ne0, ne1, n_tok, x_stride, ids_src1, ids_dst, expert_bounds,
+                     tile_off, tile_expert, n_expert, expert_stride, dst_s1);
+    NO_DEVICE_CODE;
+#endif // defined(GGML_USE_HIP) && defined(GCN)
+}
+
 template <int TN>
 static void repack_gcn_launch_mmq_dense_tn(ggml_type eff, const uint8_t * w, const block_q8_1 * xq, float * dst_d,
         uint32_t ne00, uint32_t ne01, uint32_t ne11, uint32_t x_stride, cudaStream_t stream) {
@@ -1663,8 +1805,24 @@ static void repack_gcn_launch_mmq_dense_tn(ggml_type eff, const uint8_t * w, con
                 w, xq, dst_d, ne00, ne01, ne11, x_stride,
                 nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
             break;
+        case GGML_TYPE_IQ3_XXS:
+            mmq_gemm_r4_repacked<REPACK_NIB_R4X, false, TN><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, ne11, x_stride,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
+            break;
         case GGML_TYPE_IQ3_S:
-            mmq_gemm_nib_repacked<REPACK_NIB_IQ3S, false, TN><<<grid, 256, 0, stream>>>(
+            mmq_gemm_r4_repacked<REPACK_NIB_R4S, false, TN><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, ne11, x_stride,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
+            break;
+        case GGML_TYPE_IQ2_XXS:
+            mmq_gemm_r4_repacked<REPACK_NIB_R42, false, TN><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, ne11, x_stride,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
+            break;
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S:
+            mmq_gemm_r4_repacked<REPACK_NIB_R42H, false, TN><<<grid, 256, 0, stream>>>(
                 w, xq, dst_d, ne00, ne01, ne11, x_stride,
                 nullptr, nullptr, nullptr, nullptr, nullptr, 0, 0, ne01);
             break;
@@ -1729,6 +1887,31 @@ void repack_gcn_launch_mmq_id(ggml_type eff, const uint8_t * w, const block_q8_1
             break;
         case GGML_TYPE_MXFP4:
             mmq_gemm_nib_repacked<REPACK_NIB_MXFP4, true, TN_ID><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, 0, x_stride,
+                ids_src1, ids_dst, expert_bounds, tile_off, tile_expert,
+                n_expert, expert_stride, dst_s1);
+            break;
+        case GGML_TYPE_IQ3_XXS:
+            mmq_gemm_r4_repacked<REPACK_NIB_R4X, true, TN_ID><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, 0, x_stride,
+                ids_src1, ids_dst, expert_bounds, tile_off, tile_expert,
+                n_expert, expert_stride, dst_s1);
+            break;
+        case GGML_TYPE_IQ3_S:
+            mmq_gemm_r4_repacked<REPACK_NIB_R4S, true, TN_ID><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, 0, x_stride,
+                ids_src1, ids_dst, expert_bounds, tile_off, tile_expert,
+                n_expert, expert_stride, dst_s1);
+            break;
+        case GGML_TYPE_IQ2_XXS:
+            mmq_gemm_r4_repacked<REPACK_NIB_R42, true, TN_ID><<<grid, 256, 0, stream>>>(
+                w, xq, dst_d, ne00, ne01, 0, x_stride,
+                ids_src1, ids_dst, expert_bounds, tile_off, tile_expert,
+                n_expert, expert_stride, dst_s1);
+            break;
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_S:
+            mmq_gemm_r4_repacked<REPACK_NIB_R42H, true, TN_ID><<<grid, 256, 0, stream>>>(
                 w, xq, dst_d, ne00, ne01, 0, x_stride,
                 ids_src1, ids_dst, expert_bounds, tile_off, tile_expert,
                 n_expert, expert_stride, dst_s1);
