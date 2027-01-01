@@ -1,8 +1,9 @@
 #include "common-context.cuh"
 #include "gla.cuh"
 
+// the per-thread state fills the VGPR file; allow one block to use it instead of spilling to scratch
 template<int HEAD_SIZE>
-static __global__ void gated_linear_attn_f32(const int B, const int T, const int C, const int H, const float scale,
+static __global__ void __launch_bounds__(HEAD_SIZE, 1) gated_linear_attn_f32(const int B, const int T, const int C, const int H, const float scale,
      const float * k, const float * v, const float * r, const float * td, const float * s, float * dst) {
     const int tid = threadIdx.x;
     const int bid = blockIdx.x;

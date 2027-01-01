@@ -149,7 +149,7 @@ static __global__ void solve_tri_f32_fast(const float * __restrict__ A,
         const int half      = WARP_SIZE;
         const int nrows_low = (n < half) ? n : half;
 
-#pragma unroll
+#pragma unroll 1
         for (int row = 0; row < nrows_low; ++row) {
             float sum = 0.0f;
             if (lane < row) {
@@ -162,7 +162,7 @@ static __global__ void solve_tri_f32_fast(const float * __restrict__ A,
             }
         }
 
-#pragma unroll
+#pragma unroll 1
         for (int row = half; row < n; ++row) {
             float     sum = sA[row * n + lane] * x_low;
             const int j   = half + lane;

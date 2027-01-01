@@ -348,20 +348,17 @@ static __global__ void __launch_bounds__(256) gcn_f32_matvec_rows_multi_nc(const
     for (int j = 0; j < ITERS; j++) {
         a[j] = a4[lane + j * warp_size];
     }
-    float acc[NC];
-#pragma unroll
+    // stream columns so only one accumulator and the row weights stay live
+#pragma unroll 1
     for (int c = 0; c < NC; c++) {
+        float acc = 0.0f;
         const float4 * x4 = reinterpret_cast<const float4 *>(x + c * sx1);
-        acc[c] = 0.0f;
 #pragma unroll
         for (int j = 0; j < ITERS; j++) {
             const float4 b = x4[lane + j * warp_size];
-            acc[c] += a[j].x * b.x + a[j].y * b.y + a[j].z * b.z + a[j].w * b.w;
+            acc += a[j].x * b.x + a[j].y * b.y + a[j].z * b.z + a[j].w * b.w;
         }
-    }
-#pragma unroll
-    for (int c = 0; c < NC; c++) {
-        const float v = warp_reduce_sum<warp_size>(acc[c]);
+        const float v = warp_reduce_sum<warp_size>(acc);
         if (lane == 0) {
             args.y[t][(int64_t) c * args.rows[t] + row] = v;
         }

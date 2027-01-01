@@ -45,8 +45,8 @@ for each cell; the numbers below are the best of the two.
 
 | Model | Quant | Test | upstream `fd36a77cf9` | this fork | Delta |
 |-------|-------|------|---------------------:|----------:|------:|
-| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 891.19 | 1028.50 | +15.4% |
-| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 76.30 | 97.01 | +27.1% |
+| Qwen3.5-9B | UD-Q4_K_XL | pp512 | 891.19 | 1039.59 | +16.7% |
+| Qwen3.5-9B | UD-Q4_K_XL | tg128 | 76.30 | 97.87 | +28.3% |
 | Qwen3.5-9B | UD-Q2_K_XL | pp512 | 882.87 | 1002.88 | +13.6% |
 | Qwen3.5-9B | UD-Q2_K_XL | tg128 | 82.11 | 95.99 | +16.9% |
 | Qwen3.5-0.8B | BF16 | pp512 | 4373.15 | 7124.89 | +62.9% |

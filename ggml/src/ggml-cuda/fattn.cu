@@ -34,7 +34,7 @@ static __global__ void flash_attn_mask_to_KV_max(
     for (; KV_max_sj >= 0; KV_max_sj -= FATTN_KQ_STRIDE) {
         int all_inf = 1;
 
-#pragma unroll
+#pragma unroll 1
         for (int j = 0; j < ncols1; ++j) {
             const float2 tmp = __half22float2(mask[j*s31 + KV_max_sj/2 + tid]);
             all_inf = all_inf && int(isinf(tmp.x)) && int(isinf(tmp.y));
@@ -225,36 +225,28 @@ static __global__ void flash_attn_mask_to_sparse_indices(
     int row_count = 0;
     for (int i0 = 0; i0 < ne30; i0 += nthreads*cpt) {
         // -inf has all exponent bits set, as does any other non-finite value
-        int4 tmp[ncols1][nload];
-#pragma unroll
-        for (int q = 0; q < ncols1; ++q) {
-#pragma unroll
-            for (int l = 0; l < nload; ++l) {
-                const int i = i0 + 8*(l*nthreads + tid);
-                tmp[q][l] = make_int4(0x7c007c00, 0x7c007c00, 0x7c007c00, 0x7c007c00);
-                if (oob && q >= q1 - q0) {
-                    continue;
-                }
-                if constexpr (aligned) {
-                    if (i < ne30) {
-                        ggml_cuda_memcpy_1<16>(&tmp[q][l], mask + q*s31 + i);
-                    }
-                } else {
-                    __align__(16) half h[8];
-#pragma unroll
-                    for (int e = 0; e < 8; ++e) {
-                        h[e] = i + e < ne30 ? mask[q*s31 + i + e] : __ushort_as_half(0x7c00);
-                    }
-                    ggml_cuda_memcpy_1<16>(&tmp[q][l], h);
-                }
-            }
-        }
-#pragma unroll
+#pragma unroll 1
         for (int l = 0; l < nload; ++l) {
             uint32_t sel_l = 0;
-#pragma unroll
+            const int i = i0 + 8*(l*nthreads + tid);
+#pragma unroll 2
             for (int q = 0; q < ncols1; ++q) {
-                const int w[4] = {tmp[q][l].x, tmp[q][l].y, tmp[q][l].z, tmp[q][l].w};
+                int4 val = make_int4(0x7c007c00, 0x7c007c00, 0x7c007c00, 0x7c007c00);
+                if (!(oob && q >= q1 - q0)) {
+                    if constexpr (aligned) {
+                        if (i < ne30) {
+                            ggml_cuda_memcpy_1<16>(&val, mask + q*s31 + i);
+                        }
+                    } else {
+                        __align__(16) half h[8];
+#pragma unroll
+                        for (int e = 0; e < 8; ++e) {
+                            h[e] = i + e < ne30 ? mask[q*s31 + i + e] : __ushort_as_half(0x7c00);
+                        }
+                        ggml_cuda_memcpy_1<16>(&val, h);
+                    }
+                }
+                const int w[4] = {val.x, val.y, val.z, val.w};
 #pragma unroll
                 for (int k = 0; k < 4; ++k) {
                     sel_l |= uint32_t((w[k] & 0x00007c00) != 0x00007c00) << (2*k + 0);

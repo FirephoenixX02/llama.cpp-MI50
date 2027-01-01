@@ -2,8 +2,9 @@
 #include "common-reduce.cuh"
 #include "wkv.cuh"
 
+// the per-thread state fills the VGPR file; allow one block to use it instead of spilling to scratch
 template <int block_size>
-static __global__ void rwkv_wkv_f32(const int B, const int T, const int C, const int H, const float * k, const float * v, const float * r, const float * tf, const float * td, const float * s, float * dst) {
+static __global__ void __launch_bounds__(block_size, 1) rwkv_wkv_f32(const int B, const int T, const int C, const int H, const float * k, const float * v, const float * r, const float * tf, const float * td, const float * s, float * dst) {
     const int tid = threadIdx.x;
     const int bid = blockIdx.x;
 
@@ -66,8 +67,9 @@ static __global__ void rwkv_wkv_f32(const int B, const int T, const int C, const
     }
 }
 
+// the per-thread state fills the VGPR file; allow one block to use it instead of spilling to scratch
 template <int block_size>
-static __global__ void rwkv_wkv7_f32(const int B, const int T, const int C, const int H, const float * r, const float * w, const float * k, const float * v, const float * a, const float * b, const float * s, float * dst) {
+static __global__ void __launch_bounds__(block_size, 1) rwkv_wkv7_f32(const int B, const int T, const int C, const int H, const float * r, const float * w, const float * k, const float * v, const float * a, const float * b, const float * s, float * dst) {
     const int tid = threadIdx.x;
     const int bid = blockIdx.x;
 
